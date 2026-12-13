@@ -30,18 +30,22 @@ import okhttp3.Cookie
 import okhttp3.CookieJar
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 class MainActivity : Activity() {
 
@@ -56,6 +60,7 @@ class MainActivity : Activity() {
     private lateinit var filesBox: LinearLayout
     private lateinit var scrollRoot: ScrollView
     private lateinit var keepSaved: CheckBox
+    private lateinit var progressText: TextView
     private var openQrUrl = ""
 
     private var driveFid = "0"
@@ -87,10 +92,63 @@ class MainActivity : Activity() {
     private lateinit var pickBar: LinearLayout
     private lateinit var pickInfo: TextView
 
+    private val chunkPool = Executors.newFixedThreadPool(8)
+    private val rangeGate = RangeGate()
+    private var lastProgMs = 0L
+    private var lastProgBytes = 0L
+    private var lastProgLabel = ""
+
     private val client = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(120, TimeUnit.SECONDS)
+        .addNetworkInterceptor(CookieRefreshInterceptor())
         .build()
+
+    private inner class CookieRefreshInterceptor : Interceptor {
+        override fun intercept(chain: Interceptor.Chain): Response {
+            val resp = chain.proceed(chain.request())
+            try {
+                val updates = HashMap<String, String>()
+                for (h in resp.headers.values("Set-Cookie")) {
+                    val kv = h.substringBefore(';')
+                    val idx = kv.indexOf('=')
+                    if (idx > 0) updates[kv.substring(0, idx).trim()] = kv.substring(idx + 1).trim()
+                }
+                if (updates.isNotEmpty()) mergeCookie(updates)
+            } catch (_: Exception) {
+            }
+            return resp
+        }
+    }
+
+    private fun mergeCookie(updates: Map<String, String>) {
+        val cur = prefs.getString("cookie", "") ?: ""
+        if (cur.isEmpty() || updates.isEmpty()) return
+        val map = LinkedHashMap<String, String>()
+        for (p in cur.split("; ")) {
+            val idx = p.indexOf('=')
+            if (idx > 0) map[p.substring(0, idx)] = p.substring(idx + 1)
+        }
+        var changed = false
+        for ((k, v) in updates) {
+            if (v.isEmpty()) continue
+            if (map[k] != v) {
+                map[k] = v
+                changed = true
+            }
+        }
+        if (changed) {
+            prefs.edit().putString("cookie", map.entries.joinToString("; ") { it.key + "=" + it.value }).apply()
+        }
+    }
+
+    private fun refreshPuus(c: String) {
+        if (c.isEmpty()) return
+        try {
+            getJson("https://drive-pc.quark.cn/1/clouddrive/config?pr=ucpro&fr=pc", c)
+        } catch (_: Exception) {
+        }
+    }
 
     private val loginClient = OkHttpClient.Builder()
         .cookieJar(AcceptAllJar())
@@ -319,6 +377,15 @@ class MainActivity : Activity() {
         val filesCard = card(col)
         filesCard.addView(sectionLabel("文件列表"))
 
+        progressText = TextView(this)
+        progressText.setTextSize(12f)
+        progressText.setTextColor(Color.parseColor("#1677FF"))
+        progressText.visibility = View.GONE
+        val prLp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        prLp.topMargin = dp(6)
+        progressText.layoutParams = prLp
+        filesCard.addView(progressText)
+
         pickBar = LinearLayout(this)
         pickBar.orientation = LinearLayout.VERTICAL
         pickBar.visibility = View.GONE
@@ -376,8 +443,7 @@ class MainActivity : Activity() {
 
     // ---------- 列表渲染 ----------
 
-    private fun renderList(rows: List<ListRow>) {
-        ui.post {
+    private fun renderList(rows: List<ListRow>) {        ui.post {
             currentRows = rows
             selectionMode = false
             selectedFids.clear()
@@ -909,7 +975,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private data class ShareEntry(val fid: String, val token: String, val name: String, val isDir: Boolean, val path: String)
+    private data class ShareEntry(val fid: String, val token: String, val name: String, val isDir: Boolean, val path: String, val size: Long = 0)
 
     private fun walkShare(pwdId: String, stoken: String, pdirFid: String, rel: String): List<ShareEntry> {
         val out = mutableListOf<ShareEntry>()
@@ -934,11 +1000,48 @@ class MainActivity : Activity() {
                 val it = items.optJSONObject(i) ?: continue
                 val isDir = it.optBoolean("dir")
                 val path = if (rel.isEmpty()) it.optString("file_name") else rel + "/" + it.optString("file_name")
-                out.add(ShareEntry(it.optString("fid"), it.optString("share_fid_token"), it.optString("file_name"), isDir, path))
+                out.add(ShareEntry(it.optString("fid"), it.optString("share_fid_token"), it.optString("file_name"), isDir, path, it.optLong("size")))
                 if (isDir) out.addAll(walkShare(pwdId, stoken, it.optString("fid"), path))
             }
             if (page * 100 >= total) break
             page += 1
+        }
+        return out
+    }
+
+    /** 免转存直链：直接带 fids_token/pwd_id/stoken 调 file/download，多入口择优（参考 GeZi） */
+    private fun shareDirectUrls(c: String, pwdId: String, stoken: String, items: List<ShareEntry>): Map<String, String> {
+        val out = HashMap<String, String>()
+        var i = 0
+        while (i < items.size) {
+            val batch = items.subList(i, minOf(i + 50, items.size))
+            var got = false
+            for (q in listOf("entry=ft", "uc_param_str=", "uc_param_str=&fr=android")) {
+                try {
+                    val body = JSONObject()
+                        .put("fids", JSONArray(batch.map { it.fid }))
+                        .put("fids_token", JSONArray(batch.map { it.token }))
+                        .put("pwd_id", pwdId)
+                        .put("stoken", stoken)
+                    val r = postJson("https://drive-pc.quark.cn/1/clouddrive/file/download?" + q, body, c, emptyMap())
+                    val list = r?.optJSONArray("data") ?: continue
+                    val map = HashMap<String, String>()
+                    for (j in 0 until list.length()) {
+                        val f = list.optJSONObject(j) ?: continue
+                        val fid = f.optString("fid")
+                        val u = f.optString("download_url")
+                        if (fid.isNotEmpty() && u.isNotEmpty()) map[fid] = u
+                    }
+                    if (map.isNotEmpty()) {
+                        out.putAll(map)
+                        got = true
+                        break
+                    }
+                } catch (_: Exception) {
+                }
+            }
+            if (!got) return out
+            i += 50
         }
         return out
     }
@@ -1075,51 +1178,232 @@ class MainActivity : Activity() {
         return out
     }
 
-    private fun downloadOne(c: String, url: String, rootDoc: DocumentFile, path: String, expectSize: Long): Boolean {
-        for (attempt in 0 until 2) {
-            try {
-                var doc = rootDoc
-                val parts = path.split("/")
-                for (i in 0 until parts.size - 1) {
-                    val name = parts[i]
-                    var child = doc.findFile(name)
-                    if (child == null || !child.isDirectory) child = doc.createDirectory(name)
-                    doc = child ?: throw RuntimeException("无法创建目录: " + name)
+    private class RangeGate {
+        private var count = 0
+        private var firstMs = 0L
+
+        fun reset() {
+            synchronized(this) {
+                count = 0
+                firstMs = 0
+            }
+        }
+
+        /** true = 窗口内已超容忍次数（3次），应回退单流 */
+        fun observe(): Boolean {
+            synchronized(this) {
+                val now = System.currentTimeMillis()
+                if (count == 0 || now - firstMs > 60_000) {
+                    count = 0
+                    firstMs = now
                 }
-                val name = parts.last()
-                var file = doc.findFile(name)
-                if (file != null && file.isFile && file.length() == expectSize && expectSize > 0) {
+                count++
+                return count > 3
+            }
+        }
+    }
+
+    private fun updateProgress(label: String, done: Long, total: Long) {
+        val now = System.currentTimeMillis()
+        if (label != lastProgLabel) {
+            lastProgLabel = label
+            lastProgMs = 0
+            lastProgBytes = 0
+        }
+        if (total > 0 && done < total && now - lastProgMs < 400) return
+        val speed = if (lastProgMs > 0 && now > lastProgMs) (done - lastProgBytes) * 1000 / (now - lastProgMs) else 0
+        lastProgMs = now
+        lastProgBytes = done
+        val pct = if (total > 0) done * 100 / total else -1
+        val text = label + "  " + (if (pct >= 0) "$pct%  " else "") + fmtSize(done) +
+                (if (total > 0) "/" + fmtSize(total) else "") +
+                (if (speed > 0) "  " + fmtSize(speed) + "/s" else "")
+        ui.post {
+            progressText.visibility = View.VISIBLE
+            progressText.text = text
+        }
+    }
+
+    private fun hideProgress() {
+        ui.post {
+            progressText.text = ""
+            progressText.visibility = View.GONE
+        }
+    }
+
+    private fun buildGet(url: String, c: String, range: String? = null): Request {
+        val b = Request.Builder().url(url)
+            .header("User-Agent", UA)
+            .header("Referer", "https://pan.quark.cn/")
+            .header("Cookie", c)
+        if (range != null) b.header("Range", range)
+        return b.get().build()
+    }
+
+    private fun downloadOne(c: String, urlProvider: () -> String?, rootDoc: DocumentFile, path: String, expectSize: Long): Boolean {
+        val uri: Uri
+        try {
+            var doc = rootDoc
+            val parts = path.split("/")
+            for (i in 0 until parts.size - 1) {
+                val dirName = parts[i]
+                var child = doc.findFile(dirName)
+                if (child == null || !child.isDirectory) child = doc.createDirectory(dirName)
+                doc = child ?: throw RuntimeException("无法创建目录: " + dirName)
+            }
+            val name = parts.last()
+            var file = doc.findFile(name)
+            if (file != null && file.isFile && file.length() == expectSize && expectSize > 0) {
+                return true
+            }
+            if (file != null && file.isFile) file.delete()
+            file = doc.createFile("application/octet-stream", name)
+                ?: throw RuntimeException("无法创建文件: " + name)
+            uri = file.uri
+        } catch (e: Exception) {
+            appendStatus("下载失败: " + path + " (" + e.message + ")")
+            return false
+        }
+        rangeGate.reset()
+        val useMulti = expectSize >= 8L * 1024 * 1024 && cacheDir.usableSpace > expectSize + 64L * 1024 * 1024
+        if (useMulti) {
+            if (downloadMulti(c, urlProvider, uri, expectSize, path)) {
+                hideProgress()
+                return true
+            }
+            appendStatus("分片下载未完成，回退单线程: " + path)
+        }
+        val ok = downloadSingle(c, urlProvider, uri, expectSize, path)
+        hideProgress()
+        return ok
+    }
+
+    private fun downloadSingle(c: String, urlProvider: () -> String?, uri: Uri, expectSize: Long, label: String): Boolean {
+        repeat(2) { attempt ->
+            try {
+                var u = urlProvider() ?: throw RuntimeException("直链获取失败")
+                var refreshed = false
+                while (true) {
+                    val resp = client.newCall(buildGet(u, c)).execute()
+                    if (resp.code == 401 || resp.code == 403 || resp.code == 412) {
+                        resp.close()
+                        if (!refreshed) {
+                            refreshed = true
+                            u = urlProvider() ?: throw RuntimeException("刷新直链失败")
+                            continue
+                        }
+                        throw RuntimeException("HTTP " + resp.code)
+                    }
+                    resp.use { r ->
+                        if (!r.isSuccessful) throw RuntimeException("HTTP " + r.code)
+                        val input = r.body?.byteStream() ?: throw RuntimeException("空响应")
+                        val total = if (expectSize > 0) expectSize else (r.body?.contentLength() ?: -1)
+                        var done = 0L
+                        contentResolver.openOutputStream(uri)?.use { out ->
+                            val buf = ByteArray(65536)
+                            var n: Int
+                            while (input.read(buf).also { n = it } != -1) {
+                                out.write(buf, 0, n)
+                                done += n
+                                updateProgress(label, done, total)
+                            }
+                        } ?: throw RuntimeException("无法写入")
+                    }
+                    val got = DocumentFile.fromSingleUri(this, uri)?.length() ?: -1
+                    if (expectSize > 0 && got != expectSize) throw RuntimeException("大小不符")
                     return true
                 }
-                if (file != null && file.isFile) file.delete()
-                file = doc.createFile("application/octet-stream", name)
-                    ?: throw RuntimeException("无法创建文件: " + name)
-                val req = Request.Builder().url(url)
-                    .header("User-Agent", UA)
-                    .header("Referer", "https://pan.quark.cn/")
-                    .header("Cookie", c)
-                    .get().build()
-                client.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) throw RuntimeException("HTTP " + resp.code)
-                    val input = resp.body?.byteStream() ?: throw RuntimeException("空响应")
-                    contentResolver.openOutputStream(file.uri)?.use { out ->
-                        val buf = ByteArray(65536)
-                        var n: Int
-                        while (input.read(buf).also { n = it } != -1) out.write(buf, 0, n)
-                    } ?: throw RuntimeException("无法写入: " + name)
-                }
-                if (expectSize > 0 && file.length() != expectSize) {
-                    throw RuntimeException("大小不符")
-                }
-                return true
             } catch (e: Exception) {
                 if (attempt == 0) {
-                    appendStatus("重试: " + path + " (" + e.message + ")")
-                    Thread.sleep(2000)
+                    appendStatus("重试: " + label + " (" + e.message + ")")
+                    Thread.sleep(1500)
                 } else {
-                    appendStatus("下载失败: " + path + " (" + e.message + ")")
+                    appendStatus("下载失败: " + label + " (" + e.message + ")")
                 }
             }
+        }
+        return false
+    }
+
+    private fun downloadMulti(c: String, urlProvider: () -> String?, uri: Uri, size: Long, label: String): Boolean {
+        val count = when {
+            size >= 96L * 1024 * 1024 -> 6
+            size >= 32L * 1024 * 1024 -> 4
+            else -> 2
+        }
+        val chunkSize = (size + count - 1) / count
+        val dir = File(cacheDir, "qdl_chunks")
+        dir.mkdirs()
+        val done = AtomicLong(0)
+        val downgrade = AtomicLong(0)
+        val futures = (0 until count).map { i ->
+            val startPos = i * chunkSize
+            val endPos = minOf(size - 1, startPos + chunkSize - 1)
+            chunkPool.submit(java.util.concurrent.Callable {
+                downloadChunk(c, urlProvider, startPos, endPos, File(dir, "part_$i"), done, size, label, downgrade)
+            })
+        }
+        val allOk = futures.all { it.get() } && downgrade.get() == 0L
+        if (!allOk) {
+            dir.listFiles()?.forEach { it.delete() }
+            return false
+        }
+        try {
+            contentResolver.openOutputStream(uri)?.use { out ->
+                for (i in 0 until count) {
+                    val part = File(dir, "part_$i")
+                    part.inputStream().use { it.copyTo(out, 65536) }
+                    part.delete()
+                }
+            } ?: return false
+        } catch (e: Exception) {
+            dir.listFiles()?.forEach { it.delete() }
+            appendStatus("合并分片失败: " + e.message)
+            return false
+        }
+        return DocumentFile.fromSingleUri(this, uri)?.length() == size
+    }
+
+    private fun downloadChunk(c: String, urlProvider: () -> String?, startPos: Long, endPos: Long,
+                              dest: File, done: AtomicLong, size: Long, label: String,
+                              downgrade: AtomicLong): Boolean {
+        var tries = 0
+        while (tries < 3) {
+            tries++
+            var retry = false
+            try {
+                val u = urlProvider() ?: return false
+                client.newCall(buildGet(u, c, "bytes=$startPos-$endPos")).execute().use { resp ->
+                    if (resp.code == 200) {
+                        // 服务端忽略了 Range：偶发容忍，窗口内超限则整体降级单流
+                        if (rangeGate.observe()) {
+                            downgrade.incrementAndGet()
+                            return false
+                        }
+                        retry = true
+                        return@use
+                    }
+                    if (resp.code != 206) {
+                        retry = true
+                        return@use
+                    }
+                    val input = resp.body?.byteStream() ?: throw RuntimeException("空响应")
+                    dest.outputStream().use { out ->
+                        val buf = ByteArray(65536)
+                        var n: Int
+                        while (input.read(buf).also { n = it } != -1) {
+                            out.write(buf, 0, n)
+                            updateProgress(label, done.addAndGet(n.toLong()), size)
+                        }
+                    }
+                }
+                if (!retry && dest.length() == endPos - startPos + 1) return true
+                if (dest.length() == endPos - startPos + 1) return true
+                retry = true
+            } catch (e: Exception) {
+                retry = true
+            }
+            if (retry) Thread.sleep(600)
         }
         return false
     }
@@ -1146,8 +1430,7 @@ class MainActivity : Activity() {
             try {
                 val c = cookie()
                 val urls = downloadUrls(c, listOf(fid))
-                val u = urls[fid]
-                if (u == null) {
+                if (urls[fid] == null) {
                     appendStatus("获取直链失败: " + name)
                     return@execute
                 }
@@ -1157,12 +1440,13 @@ class MainActivity : Activity() {
                     return@execute
                 }
                 appendStatus("开始下载: " + name)
-                if (downloadOne(c, u, rootDoc, name, size)) appendStatus("完成: " + name)
+                if (downloadOne(c, { downloadUrls(c, listOf(fid))[fid] }, rootDoc, name, size)) appendStatus("完成: " + name)
                 else appendStatus("失败: " + name)
             } catch (e: Exception) {
                 appendStatus("下载失败: " + e.message)
             } finally {
                 working = false
+                hideProgress()
             }
         }
     }
@@ -1183,6 +1467,7 @@ class MainActivity : Activity() {
         pool.execute {
             try {
                 val c = cookie()
+                refreshPuus(c)
                 val (pwdId, passcode, startFid) = parseUrl(shareUrl) ?: run {
                     appendStatus("分享链接格式不正确")
                     return@execute
@@ -1204,35 +1489,42 @@ class MainActivity : Activity() {
                     appendStatus("分享内容已变化，请重新解析")
                     return@execute
                 }
-                appendStatus("转存: " + entry.path)
-                val before = driveList(c, savePdirFid)
-                saveEntries(c, pwdId, stoken, listOf(entry), savePdirFid)
-                val (mapping, created) = resolveSaved(c, listOf(entry), before, savePdirFid)
-                val newFid = mapping[fid] ?: run {
-                    appendStatus("转存失败")
-                    return@execute
-                }
-                val urls = downloadUrls(c, listOf(newFid))
-                val u = urls[newFid]
-                if (u == null) {
-                    if (!keepSaved.isChecked) deleteFiles(c, created)
-                    appendStatus("获取直链失败")
-                    return@execute
-                }
                 val rootDoc = DocumentFile.fromTreeUri(this, Uri.parse(dirUri))
                 if (rootDoc == null || !rootDoc.canWrite()) {
                     appendStatus("下载目录不可用，请重新设置")
-                    if (!keepSaved.isChecked) deleteFiles(c, created)
                     return@execute
                 }
+                var savedFid: String? = null
+                var created: Set<String> = emptySet()
+                if (shareDirectUrls(c, pwdId, stoken, listOf(entry))[fid] == null) {
+                    appendStatus("直链获取失败，回退转存...")
+                    val before = driveList(c, savePdirFid)
+                    saveEntries(c, pwdId, stoken, listOf(entry), savePdirFid)
+                    val (mapping, cr) = resolveSaved(c, listOf(entry), before, savePdirFid)
+                    created = cr
+                    savedFid = mapping[fid] ?: run {
+                        appendStatus("转存失败")
+                        return@execute
+                    }
+                    if (downloadUrls(c, listOf(savedFid))[savedFid] == null) {
+                        if (!keepSaved.isChecked) deleteFiles(c, created)
+                        appendStatus("获取直链失败")
+                        return@execute
+                    }
+                }
                 appendStatus("开始下载: " + entry.name)
-                val ok = downloadOne(c, u, rootDoc, entry.name, 0)
+                val sf = savedFid
+                val ok = downloadOne(c, {
+                    if (sf == null) shareDirectUrls(c, pwdId, stoken, listOf(entry))[fid]
+                    else downloadUrls(c, listOf(sf))[sf]
+                }, rootDoc, entry.name, entry.size)
                 if (!keepSaved.isChecked && created.isNotEmpty()) deleteFiles(c, created)
                 appendStatus(if (ok) "完成: " + entry.name else "失败: " + entry.name)
             } catch (e: Exception) {
                 appendStatus("下载失败: " + e.message)
             } finally {
                 working = false
+                hideProgress()
             }
         }
     }
@@ -1300,6 +1592,7 @@ class MainActivity : Activity() {
     private fun runDownload(url: String) {
         val c = cookie()
         val dirUri = prefs.getString("dir_uri", "") ?: ""
+        refreshPuus(c)
         val (pwdId, passcode, startFid) = parseUrl(url) ?: return
         val realPwd = if (passcode.isEmpty()) pwdEdit.text.toString().trim() else passcode
         val r = postJson("https://drive-pc.quark.cn/1/clouddrive/share/sharepage/token",
@@ -1310,71 +1603,55 @@ class MainActivity : Activity() {
             return
         }
         val stoken = (r.optJSONObject("data") ?: return).optString("stoken")
-        val tops = walkShare(pwdId, stoken, startFid, "")
-        if (tops.isEmpty()) {
+        val tree = walkShare(pwdId, stoken, startFid, "").filter { !it.isDir }
+        if (tree.isEmpty()) {
             appendStatus("分享中没有文件")
             return
         }
-        val entries = tops.filter { it.path == it.name }
-        if (entries.isEmpty()) {
-            appendStatus("分享中没有文件")
-            return
-        }
-
-        val before = driveList(c, savePdirFid)
-        appendStatus("转存到网盘" + (if (savePdirPath.isEmpty()) "根目录" else " " + savePdirPath) + "...")
-        saveEntries(c, pwdId, stoken, entries, savePdirFid)
-        val (mapping, created) = resolveSaved(c, entries, before, savePdirFid)
-
-        val files = mutableListOf<Array<Any>>()
-        for (e in entries) {
-            val newFid = mapping[e.fid] ?: continue
-            if (e.isDir) {
-                files.addAll(walkDrive(c, newFid, e.name))
-            } else {
-                files.add(arrayOf(newFid, e.name, 0L, e.name))
-            }
-        }
-        if (files.isEmpty()) {
-            appendStatus("转存后未找到文件")
-            return
-        }
-        appendStatus("共 " + files.size + " 个文件，获取直链...")
-        val urls = downloadUrls(c, files.map { it[0] as String })
-
         val rootDoc = DocumentFile.fromTreeUri(this, Uri.parse(dirUri))
         if (rootDoc == null || !rootDoc.canWrite()) {
             appendStatus("下载目录不可用，请重新设置")
             return
         }
+        appendStatus("共 " + tree.size + " 个文件，获取直链...")
+        val direct = shareDirectUrls(c, pwdId, stoken, tree)
+        val missing = tree.filter { direct[it.fid] == null }
+        var created: Set<String> = emptySet()
+        val savedMap = HashMap<String, String>()
+        if (missing.isNotEmpty()) {
+            appendStatus(missing.size.toString() + " 个文件免转存取链失败，回退转存...")
+            val before = driveList(c, savePdirFid)
+            saveEntries(c, pwdId, stoken, missing, savePdirFid)
+            val (mapping, cr) = resolveSaved(c, missing, before, savePdirFid)
+            created = cr
+            for (m in missing) mapping[m.fid]?.let { savedMap[m.fid] = it }
+        }
         var ok = 0
         var fail = 0
-        for (f in files) {
-            val fid = f[0] as String
-            val path = f[1] as String
-            val size = f[2] as Long
-            val u = urls[fid]
-            if (u == null) {
+        for ((idx, e) in tree.withIndex()) {
+            val savedFid = savedMap[e.fid]
+            if (direct[e.fid] == null && savedFid == null) {
                 fail++
-                appendStatus("跳过(无直链): " + path)
+                appendStatus("跳过(无直链): " + e.path)
                 continue
             }
-            if (downloadOne(c, u, rootDoc, path, size)) {
+            appendStatus("开始 (" + (idx + 1) + "/" + tree.size + "): " + e.path)
+            val sf = savedFid
+            val okOne = downloadOne(c, {
+                if (sf != null) downloadUrls(c, listOf(sf))[sf]
+                else shareDirectUrls(c, pwdId, stoken, listOf(e))[e.fid]
+            }, rootDoc, e.path, e.size)
+            if (okOne) {
                 ok++
-                appendStatus("完成 $ok/" + files.size + ": " + path)
+                appendStatus("完成: " + e.path)
             } else {
                 fail++
-                appendStatus("失败: " + path)
+                appendStatus("失败: " + e.path)
             }
         }
-
-        if (!keepSaved.isChecked) {
-            if (created.isNotEmpty()) {
-                deleteFiles(c, created)
-                appendStatus("已清理网盘转存副本")
-            }
-        }
+        if (!keepSaved.isChecked && created.isNotEmpty()) deleteFiles(c, created)
         appendStatus("下载完成: 成功 $ok 失败 $fail")
+        hideProgress()
     }
 
     private fun downloadSelected() {
@@ -1408,14 +1685,14 @@ class MainActivity : Activity() {
                 var ok = 0
                 var fail = 0
                 for (r in rows) {
-                    val u = urls[r.fid!!]
-                    if (u == null) {
+                    val fid = r.fid!!
+                    if (urls[fid] == null) {
                         fail++
                         appendStatus("跳过(无直链): " + r.name)
                         continue
                     }
                     appendStatus("开始: " + r.name)
-                    if (downloadOne(c, u, rootDoc, r.name!!, r.size)) {
+                    if (downloadOne(c, { downloadUrls(c, listOf(fid))[fid] }, rootDoc, r.name!!, r.size)) {
                         ok++
                         appendStatus("完成: " + r.name)
                     } else {
@@ -1424,6 +1701,7 @@ class MainActivity : Activity() {
                     }
                 }
                 appendStatus("下载完成: 成功 $ok 失败 $fail")
+                hideProgress()
             } catch (e: Exception) {
                 appendStatus("下载失败: " + e.message)
             } finally {
@@ -1449,6 +1727,7 @@ class MainActivity : Activity() {
         pool.execute {
             try {
                 val c = cookie()
+                refreshPuus(c)
                 val (pwdId, passcode, startFid) = parseUrl(shareUrl) ?: run {
                     appendStatus("分享链接格式不正确")
                     return@execute
@@ -1471,33 +1750,39 @@ class MainActivity : Activity() {
                     appendStatus("分享内容已变化，请重新解析")
                     return@execute
                 }
-                appendStatus("转存 " + wanted.size + " 个文件...")
-                val before = driveList(c, savePdirFid)
-                saveEntries(c, pwdId, stoken, wanted, savePdirFid)
-                val (mapping, created) = resolveSaved(c, wanted, before, savePdirFid)
-                val items = wanted.mapNotNull { e -> mapping[e.fid]?.let { Pair(it, e) } }
-                if (items.isEmpty()) {
-                    appendStatus("转存失败")
-                    return@execute
-                }
-                val urls = downloadUrls(c, items.map { it.first })
                 val rootDoc = DocumentFile.fromTreeUri(this, Uri.parse(dirUri))
                 if (rootDoc == null || !rootDoc.canWrite()) {
                     appendStatus("下载目录不可用，请重新设置")
-                    if (!keepSaved.isChecked && created.isNotEmpty()) deleteFiles(c, created)
                     return@execute
+                }
+                val direct = shareDirectUrls(c, pwdId, stoken, wanted)
+                val missing = wanted.filter { direct[it.fid] == null }
+                var created: Set<String> = emptySet()
+                val savedMap = HashMap<String, String>()
+                if (missing.isNotEmpty()) {
+                    appendStatus(missing.size.toString() + " 个文件免转存取链失败，回退转存...")
+                    val before = driveList(c, savePdirFid)
+                    saveEntries(c, pwdId, stoken, missing, savePdirFid)
+                    val (mapping, cr) = resolveSaved(c, missing, before, savePdirFid)
+                    created = cr
+                    for (m in missing) mapping[m.fid]?.let { savedMap[m.fid] = it }
                 }
                 var ok = 0
                 var fail = 0
-                for ((newFid, e) in items) {
-                    val u = urls[newFid]
-                    if (u == null) {
+                for (e in wanted) {
+                    val savedFid = savedMap[e.fid]
+                    if (direct[e.fid] == null && savedFid == null) {
                         fail++
                         appendStatus("跳过(无直链): " + e.name)
                         continue
                     }
                     appendStatus("开始: " + e.name)
-                    if (downloadOne(c, u, rootDoc, e.name, 0)) {
+                    val sf = savedFid
+                    val okOne = downloadOne(c, {
+                        if (sf != null) downloadUrls(c, listOf(sf))[sf]
+                        else shareDirectUrls(c, pwdId, stoken, listOf(e))[e.fid]
+                    }, rootDoc, e.name, e.size)
+                    if (okOne) {
                         ok++
                         appendStatus("完成: " + e.name)
                     } else {
@@ -1511,6 +1796,7 @@ class MainActivity : Activity() {
                 appendStatus("下载失败: " + e.message)
             } finally {
                 working = false
+                hideProgress()
             }
         }
     }
