@@ -2,8 +2,11 @@ package com.example.quarkdl
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.content.res.ColorStateList
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
@@ -19,6 +22,7 @@ import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.documentfile.provider.DocumentFile
@@ -61,6 +65,8 @@ class MainActivity : Activity() {
     private lateinit var scrollRoot: ScrollView
     private lateinit var keepSaved: CheckBox
     private lateinit var progressText: TextView
+    private lateinit var progressBar: ProgressBar
+    private lateinit var loginBadge: TextView
     private var openQrUrl = ""
 
     private var driveFid = "0"
@@ -80,6 +86,7 @@ class MainActivity : Activity() {
         val name: String? = null,
         val size: Long = 0,
         val isDir: Boolean = false,
+        val isHeader: Boolean = false,
         val onTap: (() -> Unit)? = null
     )
 
@@ -262,6 +269,33 @@ class MainActivity : Activity() {
         e.setTextSize(14f)
     }
 
+    private fun setLoginBadge(ok: Boolean) {
+        ui.post {
+            val bg = GradientDrawable()
+            bg.cornerRadius = dp(20).toFloat()
+            if (ok) {
+                bg.setColor(Color.parseColor("#E8F7EE"))
+                loginBadge.setTextColor(Color.parseColor("#16A34A"))
+                loginBadge.text = "已登录"
+            } else {
+                bg.setColor(Color.parseColor("#F2F3F5"))
+                loginBadge.setTextColor(Color.parseColor("#86909C"))
+                loginBadge.text = "未登录"
+            }
+            loginBadge.background = bg
+        }
+    }
+
+    private fun pasteFromClipboard() {
+        try {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            val txt = cm.primaryClip?.getItemAt(0)?.text?.toString()?.trim() ?: ""
+            if (txt.isNotEmpty()) urlEdit.setText(txt) else appendStatus("剪贴板为空")
+        } catch (e: Exception) {
+            appendStatus("读取剪贴板失败: " + e.message)
+        }
+    }
+
     private fun buildUi() {
         val root = ScrollView(this)
         root.fitsSystemWindows = true
@@ -269,43 +303,88 @@ class MainActivity : Activity() {
         scrollRoot = root
         val col = LinearLayout(this)
         col.orientation = LinearLayout.VERTICAL
-        col.setPadding(dp(14), dp(16), dp(14), dp(24))
+        col.setPadding(dp(14), dp(14), dp(14), dp(24))
         root.addView(col)
 
+        // 头栏：Logo + 标题 + 登录状态
+        val header = LinearLayout(this)
+        header.orientation = LinearLayout.HORIZONTAL
+        header.gravity = android.view.Gravity.CENTER_VERTICAL
+        col.addView(header)
+        val logo = TextView(this)
+        logo.text = "夸"
+        logo.setTextSize(20f)
+        logo.setTextColor(Color.WHITE)
+        logo.setTypeface(null, android.graphics.Typeface.BOLD)
+        logo.gravity = android.view.Gravity.CENTER
+        val logoBg = GradientDrawable()
+        logoBg.cornerRadius = dp(12).toFloat()
+        logoBg.setColor(Color.parseColor("#1677FF"))
+        logo.background = logoBg
+        logo.layoutParams = LinearLayout.LayoutParams(dp(46), dp(46))
+        header.addView(logo)
+        val titles = LinearLayout(this)
+        titles.orientation = LinearLayout.VERTICAL
+        val tLp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        tLp.leftMargin = dp(10)
+        titles.layoutParams = tLp
+        header.addView(titles)
         val title = TextView(this)
         title.text = "夸克网盘"
-        title.setTextSize(22f)
+        title.setTextSize(20f)
         title.setTextColor(Color.parseColor("#1F2329"))
         title.setTypeface(null, android.graphics.Typeface.BOLD)
-        col.addView(title)
+        titles.addView(title)
         val sub = TextView(this)
         sub.text = "分享下载 · 网盘管理"
-        sub.setTextSize(12f)
+        sub.setTextSize(11f)
         sub.setTextColor(Color.parseColor("#86909C"))
-        sub.setPadding(0, dp(2), 0, 0)
-        col.addView(sub)
+        titles.addView(sub)
+        loginBadge = TextView(this)
+        loginBadge.text = "未登录"
+        loginBadge.setTextSize(11f)
+        loginBadge.setPadding(dp(10), dp(4), dp(10), dp(4))
+        header.addView(loginBadge)
 
+        // 分享链接
         val inputCard = card(col)
+        inputCard.addView(sectionLabel("🔗 分享链接"))
+        val urlRow = LinearLayout(this)
+        urlRow.orientation = LinearLayout.HORIZONTAL
+        urlRow.gravity = android.view.Gravity.CENTER_VERTICAL
+        val urlLp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        urlLp.topMargin = dp(8)
+        urlRow.layoutParams = urlLp
+        inputCard.addView(urlRow)
         urlEdit = EditText(this)
-        urlEdit.hint = "分享链接 https://pan.quark.cn/s/xxx"
+        urlEdit.hint = "https://pan.quark.cn/s/xxx"
+        urlEdit.isSingleLine = true
         styleInput(urlEdit)
-        inputCard.addView(urlEdit)
+        urlRow.addView(urlEdit, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val pasteBtn = smallBtn("粘贴", false) { pasteFromClipboard() }
+        val pasteLp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        pasteLp.leftMargin = dp(8)
+        pasteBtn.layoutParams = pasteLp
+        urlRow.addView(pasteBtn)
         pwdEdit = EditText(this)
         pwdEdit.hint = "提取码（链接带 ?pwd= 时可留空）"
+        pwdEdit.isSingleLine = true
         styleInput(pwdEdit)
         val pwdLp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         pwdLp.topMargin = dp(8)
         pwdEdit.layoutParams = pwdLp
         inputCard.addView(pwdEdit)
 
+        // 操作
         val actionCard = card(col)
+        actionCard.addView(sectionLabel("分享"))
         val r1 = row(actionCard)
-        rowBtn(r1, "登录", true) { doLogin() }
-        rowBtn(r1, "解析", false) { doParse() }
+        rowBtn(r1, "解析", true) { doParse() }
         rowBtn(r1, "下载全部", true) { doDownload() }
-
         val r2 = row(actionCard)
-        rowBtn(r2, "用夸克App确认登录", true) {
+        rowBtn(r2, "登录", true) { doLogin() }
+        rowBtn(r2, "退出登录", false) { doLogout() }
+        rowBtn(r2, "用夸克App确认", false) {
             if (openQrUrl.isNotEmpty()) {
                 try {
                     startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(openQrUrl)))
@@ -314,8 +393,11 @@ class MainActivity : Activity() {
                 }
             }
         }
-        rowBtn(r2, "退出登录", false) { doLogout() }
-
+        val netLabel = sectionLabel("网盘")
+        val netLp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        netLp.topMargin = dp(8)
+        netLabel.layoutParams = netLp
+        actionCard.addView(netLabel)
         val r3 = row(actionCard)
         rowBtn(r3, "我的网盘", true) {
             pickSaveMode = false
@@ -326,11 +408,10 @@ class MainActivity : Activity() {
             doDriveList()
         }
         rowBtn(r3, "返回上级", false) { goDriveUp() }
-        rowBtn(r3, "设置下载目录", false) { pickDir() }
-
         val r4 = row(actionCard)
         rowBtn(r4, "新建文件夹", false) { promptMkdir() }
         rowBtn(r4, "转存位置", false) { startPickSaveDir() }
+        rowBtn(r4, "下载目录", false) { pickDir() }
 
         keepSaved = CheckBox(this)
         keepSaved.text = "下载后保留网盘转存副本"
@@ -339,6 +420,7 @@ class MainActivity : Activity() {
         keepSaved.setPadding(0, dp(6), 0, 0)
         actionCard.addView(keepSaved)
 
+        // 二维码
         qrImage = ImageView(this)
         qrImage.visibility = View.GONE
         qrImage.scaleType = ImageView.ScaleType.FIT_CENTER
@@ -353,10 +435,11 @@ class MainActivity : Activity() {
         qrImage.layoutParams = qrLp
         col.addView(qrImage)
 
+        // 状态日志
         val statusCard = card(col)
         val statusHeader = LinearLayout(this)
         statusHeader.orientation = LinearLayout.HORIZONTAL
-        statusHeader.addView(sectionLabel("状态日志"))
+        statusHeader.addView(sectionLabel("🧾 状态日志"))
         val headerSpacer = View(this)
         headerSpacer.layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
         statusHeader.addView(headerSpacer)
@@ -374,15 +457,25 @@ class MainActivity : Activity() {
         statusText.setPadding(0, dp(4), 0, 0)
         statusCard.addView(statusText)
 
+        // 文件列表
         val filesCard = card(col)
-        filesCard.addView(sectionLabel("文件列表"))
+        filesCard.addView(sectionLabel("📃 文件列表"))
+
+        progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal)
+        progressBar.max = 100
+        progressBar.progressTintList = ColorStateList.valueOf(Color.parseColor("#1677FF"))
+        progressBar.visibility = View.GONE
+        val pbLp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        pbLp.topMargin = dp(6)
+        progressBar.layoutParams = pbLp
+        filesCard.addView(progressBar)
 
         progressText = TextView(this)
         progressText.setTextSize(12f)
         progressText.setTextColor(Color.parseColor("#1677FF"))
         progressText.visibility = View.GONE
         val prLp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-        prLp.topMargin = dp(6)
+        prLp.topMargin = dp(2)
         progressText.layoutParams = prLp
         filesCard.addView(progressText)
 
@@ -431,6 +524,17 @@ class MainActivity : Activity() {
         filesBox.layoutParams = flLp
         filesCard.addView(filesBox)
 
+        val footer = TextView(this)
+        footer.text = "接口来自夸克网页端 · 仅供个人学习使用"
+        footer.setTextSize(10f)
+        footer.setTextColor(Color.parseColor("#C9CDD4"))
+        footer.gravity = android.view.Gravity.CENTER
+        val footerLp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        footerLp.topMargin = dp(16)
+        footer.layoutParams = footerLp
+        col.addView(footer)
+
+        setLoginBadge(false)
         setContentView(root)
     }
 
@@ -454,7 +558,25 @@ class MainActivity : Activity() {
 
     private fun rebuildRows() {
         filesBox.removeAllViews()
+        if (currentRows.isEmpty()) {
+            val hint = TextView(this)
+            hint.text = "暂无内容：粘贴分享链接后点「解析」，或点「我的网盘」"
+            hint.setTextSize(12f)
+            hint.setTextColor(Color.parseColor("#86909C"))
+            hint.setPadding(dp(4), dp(14), dp(4), dp(14))
+            filesBox.addView(hint)
+            return
+        }
         for (row in currentRows) {
+            if (row.isHeader) {
+                val cap = TextView(this)
+                cap.text = row.title
+                cap.setTextSize(12f)
+                cap.setTextColor(Color.parseColor("#86909C"))
+                cap.setPadding(dp(4), dp(6), dp(4), dp(8))
+                filesBox.addView(cap)
+                continue
+            }
             val selectable = row.fid != null && !pickSaveMode
             val checked = row.fid != null && selectedFids.contains(row.fid)
             val line = LinearLayout(this)
@@ -564,7 +686,7 @@ class MainActivity : Activity() {
                 val items = driveList(cookie(), driveFid)
                 val rows = mutableListOf<ListRow>()
                 val header = if (pickSaveMode) "选择转存目录：我的网盘" + drivePath else "我的网盘" + drivePath
-                rows.add(ListRow(header, meta = if (pickSaveMode) "点击文件夹进入，确认后保存到此目录" else "", icon = "\uD83D\uDCC2"))
+                rows.add(ListRow(header, isHeader = true))
                 if (items.isEmpty()) rows.add(ListRow("(空目录)", icon = ""))
                 for (it in items) {
                     val isDir = it.optBoolean("dir")
@@ -833,6 +955,7 @@ class MainActivity : Activity() {
             }
             if (!ticket.isNullOrEmpty()) {
                 if (exchangeTicket(ticket)) {
+                    setLoginBadge(true)
                     appendStatus("登录成功")
                     ui.post { qrImage.visibility = View.GONE }
                     return
@@ -915,6 +1038,7 @@ class MainActivity : Activity() {
                 }
             }
             prefs.edit().remove("cookie").apply()
+            setLoginBadge(false)
             appendStatus("已退出登录")
         }
     }
@@ -929,6 +1053,7 @@ class MainActivity : Activity() {
             } catch (e: Exception) {
                 false
             }
+            setLoginBadge(ok)
             appendStatus(if (ok) "已加载登录会话，可直接解析下载" else "已保存的会话已失效，请重新登录")
         }
     }
@@ -1221,6 +1346,14 @@ class MainActivity : Activity() {
         ui.post {
             progressText.visibility = View.VISIBLE
             progressText.text = text
+            progressBar.visibility = View.VISIBLE
+            if (total > 0) {
+                progressBar.isIndeterminate = false
+                progressBar.max = 100
+                progressBar.progress = (done * 100 / total).toInt().coerceIn(0, 100)
+            } else {
+                progressBar.isIndeterminate = true
+            }
         }
     }
 
@@ -1228,6 +1361,7 @@ class MainActivity : Activity() {
         ui.post {
             progressText.text = ""
             progressText.visibility = View.GONE
+            progressBar.visibility = View.GONE
         }
     }
 
@@ -1532,7 +1666,7 @@ class MainActivity : Activity() {
     private fun requireDownloadDir(): String? {
         val dirUri = prefs.getString("dir_uri", "") ?: ""
         if (dirUri.isEmpty()) {
-            appendStatus("请先点「设置下载目录」选择保存位置")
+            appendStatus("请先点「下载目录」选择保存位置")
             pickDir()
             return null
         }
@@ -1568,7 +1702,7 @@ class MainActivity : Activity() {
         }
         val dirUri = prefs.getString("dir_uri", "")
         if (dirUri.isNullOrEmpty()) {
-            appendStatus("请先点「设置下载目录」选择保存位置")
+            appendStatus("请先点「下载目录」选择保存位置")
             pickDir()
             return
         }
