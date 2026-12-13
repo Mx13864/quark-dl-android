@@ -107,6 +107,23 @@ class MainActivity : Activity() {
     )
     private val xlUa = "Mozilla/5.0 (Linux; Android 12; Pixel 5) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
     private val desktopUa = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+    private val XL_CLIENT_ID = "Xp6vsxz_7IYVw2BB"
+    private val XL_CLIENT_SECRET = "Xp6vsy4tN9toTVdMSpomVdXpRmES"
+    private val XL_APP_VERSION = "8.31.0.9726"
+    private val XL_PKG = "com.xunlei.downloadprovider"
+    private val XL_DEVICE_SALT = "4034a062aaa22f906fca4fefe9fb3a3021"
+    private val XL_SMS_UA = "android-ok-http-client/xl-acc-sdk/version-5.0.12.512000"
+    private val XL_APP_UA = "ANDROID-com.xunlei.downloadprovider/8.31.0.9726 netWorkType/5G appid/40 deviceName/Xiaomi_M2004j7ac deviceModel/M2004J7AC OSVersion/12 protocolVersion/301 platformVersion/10 sdkVersion/512000 Oauth2Client/0.9 (Linux 4_14_186-perf-gddfs8vbb238b) (JAVA 0)"
+    private val XL_SALTS = arrayOf(
+        "9uJNVj/wLmdwKrJaVj/omlQ", "Oz64Lp0GigmChHMf/6TNfxx7O9PyopcczMsnf",
+        "Eb+L7Ce+Ej48u", "jKY0", "ASr0zCl6v8W4aidjPK5KHd1Lq3t+vBFf41dqv5+fnOd",
+        "wQlozdg6r1qxh0eRmt3QgNXOvSZO6q/GXK", "gmirk+ciAvIgA/cxUUCema47jr/YToixTT+Q6O",
+        "5IiCoM9B1/788ntB", "P07JH0h6qoM6TSUAK2aL9T5s2QBVeY9JWvalf", "+oK0AN"
+    )
+    private var xlCreditKey = ""
+    private var xlSmsToken = ""
+    private var xlPendingMobile = ""
+    private var xlUserId = ""
     private val panXunlei = PanCfg(
         "迅雷", "https://api-pan.xunlei.com", "https://pan.xunlei.com", "ucpro", xlUa,
         "cookie_xl", "save_fid_xl", "save_path_xl", "", false
@@ -1047,7 +1064,7 @@ class MainActivity : Activity() {
             return
         }
         if (pan === panXunlei) {
-            xlWebLogin()
+            xlSmsLoginDialog()
             return
         }
         working = true
@@ -1064,6 +1081,14 @@ class MainActivity : Activity() {
         override fun shouldOverrideUrlLoading(view: WebView, request: android.webkit.WebResourceRequest): Boolean {
             val u = request.url.toString()
             return !(u.startsWith("http://") || u.startsWith("https://"))
+        }
+
+        override fun onPageFinished(view: WebView, url: String) {
+            // 页面自带的 user-scalable=no 会禁用双指缩放，这里覆盖回可缩放
+            view.evaluateJavascript(
+                "(function(){var c='width=device-width, initial-scale=1, maximum-scale=4, user-scalable=yes';var m=document.querySelector('meta[name=\"viewport\"]');if(m){m.setAttribute('content',c);}else{var n=document.createElement('meta');n.name='viewport';n.content=c;document.head.appendChild(n);}})()",
+                null
+            )
         }
     }
 
@@ -2578,11 +2603,268 @@ class MainActivity : Activity() {
         }
         val captchaNeeded = code == 403 && text.contains("captcha", true)
         if (captchaNeeded && retryCaptcha) {
-            if (xlRefreshCaptcha(auth.optString("clientId"))) {
+            val fresh = xlInitCaptcha(method + ":" + path)
+            if (fresh.isNotEmpty()) {
                 return xlCall(path, query, method, body, false)
             }
         }
         return js
+    }
+
+    private fun md5Hex(v: String): String {
+        val d = java.security.MessageDigest.getInstance("MD5").digest(v.toByteArray(Charsets.UTF_8))
+        return d.joinToString("") { String.format("%02x", it) }
+    }
+
+    private fun sha1Hex(v: String): String {
+        val d = java.security.MessageDigest.getInstance("SHA-1").digest(v.toByteArray(Charsets.UTF_8))
+        return d.joinToString("") { String.format("%02x", it) }
+    }
+
+    private fun xlDeviceSign(deviceId: String): String {
+        val inner = deviceId + XL_PKG + XL_DEVICE_SALT
+        return "div101." + deviceId + md5Hex(sha1Hex(inner))
+    }
+
+    private fun xlCaptchaSign(deviceId: String, ts: String): String {
+        var digest = XL_CLIENT_ID + XL_APP_VERSION + XL_PKG + deviceId + ts
+        for (salt in XL_SALTS) digest = md5Hex(digest + salt)
+        return "1." + digest
+    }
+
+    private fun xlDeviceId(): String {
+        val saved = prefs.getString("xl_device", "") ?: ""
+        if (saved.length == 32) return saved
+        val bytes = ByteArray(16)
+        java.security.SecureRandom().nextBytes(bytes)
+        val id = bytes.joinToString("") { String.format("%02x", it) }
+        prefs.edit().putString("xl_device", id).apply()
+        return id
+    }
+
+    private fun xlBaseBody(deviceId: String, sdkVersion: String, creditKey: String = ""): JSONObject {
+        val seq = (10000000 + kotlin.random.Random.nextInt(89999999)).toString()
+        return JSONObject()
+            .put("protocolVersion", "301")
+            .put("sequenceNo", seq)
+            .put("platformVersion", "10")
+            .put("isCompressed", "0")
+            .put("appid", "40")
+            .put("clientVersion", XL_APP_VERSION)
+            .put("peerID", md5Hex("gezi-peer:" + deviceId))
+            .put("appName", "ANDROID-" + XL_PKG)
+            .put("sdkVersion", sdkVersion)
+            .put("devicesign", xlDeviceSign(deviceId))
+            .put("netWorkType", "WIFI")
+            .put("providerName", "NONE")
+            .put("deviceModel", "M2004J7AC")
+            .put("deviceName", "Xiaomi_M2004j7ac")
+            .put("OSVersion", "12")
+            .put("creditkey", creditKey)
+            .put("hl", "zh-CN")
+    }
+
+    private fun xlAuthPost(path: String, body: JSONObject, ua: String, captchaToken: String = ""): JSONObject? {
+        val deviceId = xlDeviceId()
+        val b = Request.Builder().url("https://xluser-ssl.xunlei.com" + path)
+            .header("User-Agent", ua)
+            .header("Accept", "application/json;charset=UTF-8")
+            .header("X-Client-Id", XL_CLIENT_ID)
+            .header("X-Device-Id", deviceId)
+            .header("X-Client-Version", XL_APP_VERSION)
+            .header("Content-Type", "application/json")
+        if (captchaToken.isNotEmpty()) b.header("X-Captcha-Token", captchaToken)
+        b.post(body.toString().toRequestBody("application/json".toMediaType()))
+        return try {
+            client.newCall(b.build()).execute().use { r ->
+                val txt = r.body?.string() ?: ""
+                try {
+                    JSONObject(txt)
+                } catch (e: Exception) {
+                    null
+                }
+            }
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    private fun xlInitCaptcha(action: String): String {
+        val auth = xlAuth() ?: return ""
+        val deviceId = auth.optString("deviceId")
+        val ts = System.currentTimeMillis().toString()
+        val body = JSONObject()
+            .put("client_id", XL_CLIENT_ID)
+            .put("action", action)
+            .put("device_id", deviceId)
+            .put("redirect_uri", "xlaccsdk01://xunlei.com/callback?state=harbor")
+            .put("meta", JSONObject()
+                .put("client_version", XL_APP_VERSION)
+                .put("package_name", XL_PKG)
+                .put("timestamp", ts)
+                .put("captcha_sign", xlCaptchaSign(deviceId, ts))
+                .put("user_id", auth.optString("userId")))
+            .put("captcha_token", auth.optString("captcha"))
+        val r = xlAuthPost("/v1/shield/captcha/init", body, XL_APP_UA) ?: return ""
+        val fresh = r.optString("captcha_token")
+        if (fresh.isNotEmpty()) {
+            auth.put("captcha", fresh)
+            prefs.edit().putString("cookie_xl", auth.toString()).apply()
+        }
+        return fresh
+    }
+
+    private fun xlSendSms(mobile: String): Boolean {
+        if (!Regex("^1\\d{10}$").matches(mobile)) {
+            appendStatus("请输入正确的 11 位手机号")
+            return false
+        }
+        xlCreditKey = ""
+        xlSmsToken = ""
+        val deviceId = xlDeviceId()
+        val body = xlBaseBody(deviceId, "231500")
+            .put("mobile", mobile)
+            .put("register", "0")
+        val r = xlAuthPost("/xluser.core.login/v3/sendsms", body, XL_SMS_UA)
+        if (r == null) {
+            appendStatus("短信发送失败：无响应")
+            return false
+        }
+        val errCode = r.optString("errorCode")
+        val err = r.optString("error")
+        val ck = r.optString("creditkey")
+        if (!(errCode.isEmpty() || errCode == "0") || !(err.isEmpty() || err == "success") || ck.isEmpty()) {
+            appendStatus("短信发送失败: " + (r.optString("errorDesc").ifEmpty { r.optString("error_description").ifEmpty { r.optString("message").ifEmpty { "服务端拒绝" } } }))
+            return false
+        }
+        xlCreditKey = ck
+        xlSmsToken = r.optString("token")
+        xlPendingMobile = mobile
+        appendStatus("验证码已发送，请查收短信")
+        return true
+    }
+
+    private fun xlSmsLogin(mobile: String, code: String): Boolean {
+        if (xlCreditKey.isEmpty()) {
+            appendStatus("请先点「发送验证码」")
+            return false
+        }
+        if (mobile != xlPendingMobile) {
+            appendStatus("手机号与发送验证码时不一致，请重新发送")
+            return false
+        }
+        if (!Regex("^\\d{4,8}$").matches(code)) {
+            appendStatus("请输入正确的短信验证码")
+            return false
+        }
+        val deviceId = xlDeviceId()
+        val body = xlBaseBody(deviceId, "231500", xlCreditKey)
+            .put("mobile", xlPendingMobile)
+            .put("smsCode", code)
+            .put("token", xlSmsToken)
+            .put("register", "0")
+        val r = xlAuthPost("/xluser.core.login/v3/smslogin", body, XL_SMS_UA)
+        if (r == null) {
+            appendStatus("登录失败：无响应")
+            return false
+        }
+        val sessionId = r.optString("sessionID")
+        val userId = r.optString("userID")
+        if (sessionId.isEmpty()) {
+            appendStatus("登录失败: " + (r.optString("errorDesc").ifEmpty { r.optString("error_description").ifEmpty { r.optString("message").ifEmpty { "验证码错误或已失效" } } }))
+            return false
+        }
+        xlUserId = userId
+        val ts = System.currentTimeMillis().toString()
+        val captchaBody = JSONObject()
+            .put("action", "POST:/auth/signin/token")
+            .put("captcha_token", "")
+            .put("client_id", XL_CLIENT_ID)
+            .put("device_id", deviceId)
+            .put("redirect_uri", "xlaccsdk01://xunlei.com/callback?state=harbor")
+            .put("meta", JSONObject()
+                .put("username", xlPendingMobile)
+                .put("client_version", XL_APP_VERSION)
+                .put("package_name", XL_PKG)
+                .put("timestamp", ts)
+                .put("captcha_sign", xlCaptchaSign(deviceId, ts))
+                .put("user_id", userId))
+        val cRes = xlAuthPost("/v1/shield/captcha/init", captchaBody, XL_APP_UA)
+        val captchaToken = cRes?.optString("captcha_token") ?: ""
+        if (captchaToken.isEmpty()) {
+            appendStatus("安全验证初始化失败，请重试")
+            return false
+        }
+        val tokenBody = JSONObject()
+            .put("client_id", XL_CLIENT_ID)
+            .put("client_secret", XL_CLIENT_SECRET)
+            .put("provider", "access_end_point_token")
+            .put("signin_token", sessionId)
+        val tRes = xlAuthPost("/v1/auth/signin/token", tokenBody, XL_APP_UA, captchaToken)
+        val access = tRes?.optString("access_token") ?: ""
+        if (access.isEmpty()) {
+            appendStatus("登录凭证获取失败，请重试")
+            return false
+        }
+        val auth = JSONObject()
+            .put("token", access)
+            .put("clientId", XL_CLIENT_ID)
+            .put("deviceId", deviceId)
+            .put("captcha", "")
+            .put("userId", userId)
+        prefs.edit().putString("cookie_xl", auth.toString()).apply()
+        val ok = xlValid()
+        setLoginBadge(ok)
+        appendStatus(if (ok) "迅雷登录成功" else "迅雷登录成功但校验失败，可稍后重试")
+        return ok
+    }
+
+    private fun xlSmsLoginDialog() {
+        val col = LinearLayout(this)
+        col.orientation = LinearLayout.VERTICAL
+        col.setPadding(dp(20), dp(8), dp(20), 0)
+        val phone = EditText(this)
+        phone.hint = "手机号"
+        phone.inputType = android.text.InputType.TYPE_CLASS_PHONE
+        styleInput(phone)
+        col.addView(phone)
+        val row = LinearLayout(this)
+        row.orientation = LinearLayout.HORIZONTAL
+        row.gravity = android.view.Gravity.CENTER_VERTICAL
+        val rowLp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        rowLp.topMargin = dp(8)
+        row.layoutParams = rowLp
+        col.addView(row)
+        val code = EditText(this)
+        code.hint = "短信验证码"
+        code.inputType = android.text.InputType.TYPE_CLASS_NUMBER
+        styleInput(code)
+        row.addView(code, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val sendBtn = smallBtn("发送验证码", false) {
+            val m = phone.text.toString().trim()
+            pool.execute { xlSendSms(m) }
+        }
+        val sendLp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        sendLp.leftMargin = dp(8)
+        sendBtn.layoutParams = sendLp
+        row.addView(sendBtn)
+        val dlg = AlertDialog.Builder(this)
+            .setTitle("迅雷短信登录")
+            .setView(col)
+            .setPositiveButton("登录", null)
+            .setNegativeButton("取消", null)
+            .create()
+        dlg.setOnShowListener {
+            dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val m = phone.text.toString().trim()
+                val c2 = code.text.toString().trim()
+                pool.execute {
+                    if (xlSmsLogin(m, c2)) ui.post { dlg.dismiss() }
+                }
+            }
+        }
+        dlg.show()
+        appendStatus("输入手机号获取验证码，勾选短信验证完成登录")
     }
 
     private fun xlValid(): Boolean {
@@ -2593,147 +2875,6 @@ class MainActivity : Activity() {
         } catch (e: Exception) {
             false
         }
-    }
-
-    private fun xlRefreshCaptcha(clientId: String): Boolean {
-        if (clientId.isEmpty()) return false
-        val latch = java.util.concurrent.CountDownLatch(1)
-        val result = arrayOf("", "")
-        ui.post {
-            try {
-                val web = WebView(this)
-                web.settings.javaScriptEnabled = true
-                web.settings.domStorageEnabled = true
-                web.webViewClient = object : WebViewClient() {
-                    override fun onPageFinished(view: WebView, url: String) {
-                        view.evaluateJavascript(
-                            "(function(){var o={};for(var i=0;i<localStorage.length;i++){var k=localStorage.key(i);o[k]=localStorage.getItem(k);}return JSON.stringify({ls:o,ck:document.cookie});})()"
-                        ) { raw ->
-                            try {
-                                val inner = org.json.JSONTokener(raw).nextValue() as String
-                                val obj = JSONObject(inner)
-                                val ls = obj.optJSONObject("ls") ?: JSONObject()
-                                result[0] = ls.optString("captcha_" + clientId)
-                                result[1] = ls.optString("deviceid")
-                            } catch (_: Exception) {
-                            }
-                            latch.countDown()
-                        }
-                    }
-                }
-                web.loadUrl("https://pan.xunlei.com/")
-            } catch (e: Exception) {
-                latch.countDown()
-            }
-        }
-        latch.await(20, TimeUnit.SECONDS)
-        if (result[0].isNotEmpty()) {
-            val auth = xlAuth() ?: return false
-            auth.put("captcha", result[0])
-            if (result[1].isNotEmpty()) auth.put("deviceId", result[1])
-            prefs.edit().putString("cookie_xl", auth.toString()).apply()
-            return true
-        }
-        return false
-    }
-
-    private fun parseXlWebInfo(raw: String): Array<String>? {
-        try {
-            val inner = org.json.JSONTokener(raw).nextValue() as String
-            val obj = JSONObject(inner)
-            val ls = obj.optJSONObject("ls") ?: JSONObject()
-            val ckStr = obj.optString("ck")
-            val jwtRe = Regex("^[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$")
-            var token = ""
-            for (part in ckStr.split(";")) {
-                val kv = part.trim()
-                if (kv.startsWith("pan_token=")) token = kv.substringAfter("=").trim()
-            }
-            if (token.isEmpty()) {
-                val keys = ls.keys()
-                while (keys.hasNext()) {
-                    val k = keys.next()
-                    val v = ls.optString(k)
-                    if (jwtRe.matches(v)) {
-                        if (k.contains("pan_token") || k.contains("access_token")) {
-                            token = v
-                            break
-                        }
-                        if (token.isEmpty()) token = v
-                    }
-                }
-            }
-            if (token.isEmpty()) return null
-            var clientId = ""
-            try {
-                val payload = token.split(".")[1]
-                val padded = payload + "=".repeat((4 - payload.length % 4) % 4)
-                val json = String(android.util.Base64.decode(padded, android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP))
-                val p = JSONObject(json)
-                val aud = p.opt("aud")
-                clientId = when (aud) {
-                    is String -> aud
-                    is JSONArray -> if (aud.length() > 0) aud.optString(0) else ""
-                    else -> ""
-                }
-            } catch (_: Exception) {
-            }
-            if (clientId.isEmpty()) clientId = "Xqp0kJBXWhwaTpB6"
-            var deviceId = ""
-            for (part in ckStr.split(";")) {
-                val kv = part.trim()
-                if (kv.startsWith("deviceid=")) deviceId = kv.substringAfter("=").trim()
-            }
-            if (deviceId.isEmpty()) deviceId = ls.optString("deviceid")
-            if (deviceId.isEmpty()) deviceId = ls.optString("device_id")
-            val captcha = ls.optString("captcha_" + clientId)
-            return arrayOf(token, clientId, deviceId, captcha)
-        } catch (e: Exception) {
-            return null
-        }
-    }
-
-    private fun xlWebLogin() {
-        val web = WebView(this)
-        web.settings.javaScriptEnabled = true
-        web.settings.domStorageEnabled = true
-        web.settings.loadWithOverviewMode = true
-        web.settings.useWideViewPort = true
-        web.settings.userAgentString = desktopUa
-        web.settings.setSupportZoom(true)
-        web.settings.builtInZoomControls = true
-        web.settings.displayZoomControls = false
-        web.minimumHeight = dp(480)
-        web.webViewClient = loginWebClient()
-        web.loadUrl("https://pan.xunlei.com/")
-        val dlg = AlertDialog.Builder(this)
-            .setTitle("登录迅雷云盘")
-            .setView(web)
-            .setPositiveButton("完成", null)
-            .setNegativeButton("取消", null)
-            .create()
-        dlg.setOnShowListener {
-            dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-                web.evaluateJavascript(
-                    "(function(){var o={};for(var i=0;i<localStorage.length;i++){var k=localStorage.key(i);o[k]=localStorage.getItem(k);}return JSON.stringify({ls:o,ck:document.cookie});})()"
-                ) { raw ->
-                    pool.execute {
-                        val info = parseXlWebInfo(raw)
-                        if (info == null) {
-                            appendStatus("未检测到迅雷登录态，请先在页面完成登录")
-                            return@execute
-                        }
-                        xlSaveAuth(info[0], info[1], info[2], info[3])
-                        val ok = xlValid()
-                        setLoginBadge(ok)
-                        appendStatus(if (ok) "迅雷登录成功" else "迅雷登录态校验失败，可重试或检查验证码")
-                        if (ok) ui.post { dlg.dismiss() }
-                    }
-                }
-            }
-        }
-        appendStatus("在页面中登录迅雷账号，完成后点「完成」")
-        dlg.show()
     }
 
     private fun xlParseShareId(url: String): String? =
