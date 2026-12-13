@@ -106,6 +106,7 @@ class MainActivity : Activity() {
         "cookie_lanzou", "save_fid_lanzou", "save_path_lanzou", "", false
     )
     private val xlUa = "Mozilla/5.0 (Linux; Android 12; Pixel 5) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
+    private val desktopUa = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
     private val panXunlei = PanCfg(
         "迅雷", "https://api-pan.xunlei.com", "https://pan.xunlei.com", "ucpro", xlUa,
         "cookie_xl", "save_fid_xl", "save_path_xl", "", false
@@ -1072,7 +1073,10 @@ class MainActivity : Activity() {
         web.settings.domStorageEnabled = true
         web.settings.loadWithOverviewMode = true
         web.settings.useWideViewPort = true
-        web.settings.userAgentString = xlUa
+        web.settings.userAgentString = desktopUa
+        web.settings.setSupportZoom(true)
+        web.settings.builtInZoomControls = true
+        web.settings.displayZoomControls = false
         web.minimumHeight = dp(480)
         web.webViewClient = loginWebClient()
         CookieManager.getInstance().setAcceptCookie(true)
@@ -2695,7 +2699,10 @@ class MainActivity : Activity() {
         web.settings.domStorageEnabled = true
         web.settings.loadWithOverviewMode = true
         web.settings.useWideViewPort = true
-        web.settings.userAgentString = xlUa
+        web.settings.userAgentString = desktopUa
+        web.settings.setSupportZoom(true)
+        web.settings.builtInZoomControls = true
+        web.settings.displayZoomControls = false
         web.minimumHeight = dp(480)
         web.webViewClient = loginWebClient()
         web.loadUrl("https://pan.xunlei.com/")
