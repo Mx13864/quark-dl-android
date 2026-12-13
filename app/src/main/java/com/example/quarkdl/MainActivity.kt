@@ -1,0 +1,789 @@
+package com.example.quarkdl
+
+import android.app.Activity
+import android.content.Intent
+import android.content.SharedPreferences
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.net.Uri
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.ArrayAdapter
+import android.widget.Button
+import android.widget.CheckBox
+import android.widget.EditText
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ListView
+import android.widget.ScrollView
+import android.widget.TextView
+import androidx.documentfile.provider.DocumentFile
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.EncodeHintType
+import com.google.zxing.qrcode.QRCodeWriter
+import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
+import okhttp3.Cookie
+import okhttp3.CookieJar
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.UUID
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+
+class MainActivity : Activity() {
+
+    private val ui = Handler(Looper.getMainLooper())
+    private val pool = Executors.newFixedThreadPool(4)
+    private lateinit var prefs: SharedPreferences
+
+    private lateinit var urlEdit: EditText
+    private lateinit var pwdEdit: EditText
+    private lateinit var qrImage: ImageView
+    private lateinit var statusText: TextView
+    private lateinit var filesList: ListView
+    private lateinit var keepSaved: CheckBox
+    private var openQrUrl: String = ""
+
+    private var shareTree: MutableList<Pair<String, String>> = mutableListOf() // name to path
+    private var driveFiles: MutableList<Array<Any>> = mutableListOf() // [fid, path, size]
+    private var filesAdapter: ArrayAdapter<String>? = null
+    private var working = false
+
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(30, TimeUnit.SECONDS)
+        .readTimeout(120, TimeUnit.SECONDS)
+        .build()
+
+    private val loginClient = OkHttpClient.Builder()
+        .cookieJar(AcceptAllJar())
+        .followRedirects(true)
+        .build()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        prefs = getSharedPreferences("quarkdl", MODE_PRIVATE)
+        buildUi()
+        checkSavedSession()
+    }
+
+    private fun buildUi() {
+        val root = ScrollView(this)
+        val col = LinearLayout(this)
+        col.orientation = LinearLayout.VERTICAL
+        col.setPadding(24, 24, 24, 24)
+        root.addView(col)
+
+        col.addView(tv("夸克网盘分享下载", 22f))
+        col.addView(tv("支持扫码登录 · 会话自动保存", 13f))
+
+        urlEdit = EditText(this)
+        urlEdit.hint = "分享链接 https://pan.quark.cn/s/xxx"
+        urlEdit.setTextSize(15f)
+        col.addView(urlEdit)
+
+        pwdEdit = EditText(this)
+        pwdEdit.hint = "提取码（链接带 ?pwd= 时可留空）"
+        pwdEdit.setTextSize(15f)
+        col.addView(pwdEdit)
+
+        val row1 = LinearLayout(this)
+        row1.orientation = LinearLayout.HORIZONTAL
+        col.addView(row1)
+        row1.addView(btn("登录", LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)) {
+            doLogin()
+        })
+        row1.addView(btn("解析", LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)) {
+            doParse()
+        })
+        row1.addView(btn("下载全部", LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)) {
+            doDownload()
+        })
+
+        val row2 = LinearLayout(this)
+        row2.orientation = LinearLayout.HORIZONTAL
+        col.addView(row2)
+        row2.addView(btn("用夸克App确认登录", LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)) {
+            if (openQrUrl.isNotEmpty()) {
+                try {
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(openQrUrl)))
+                } catch (e: Exception) {
+                    appendStatus("无法打开夸克: " + e.message)
+                }
+            }
+        })
+        row2.addView(btn("退出登录", LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)) {
+            doLogout()
+        })
+
+        keepSaved = CheckBox(this)
+        keepSaved.text = "下载后保留网盘转存副本"
+        col.addView(keepSaved)
+
+        qrImage = ImageView(this)
+        qrImage.visibility = View.GONE
+        val qrLp = LinearLayout.LayoutParams(420, 420)
+        qrLp.gravity = Gravity.CENTER_HORIZONTAL
+        qrImage.layoutParams = qrLp
+        col.addView(qrImage)
+
+        col.addView(tv("状态", 14f))
+        statusText = TextView(this)
+        statusText.setTextSize(12f)
+        statusText.isVerticalScrollBarEnabled = true
+        statusText.setPadding(8, 8, 8, 8)
+        col.addView(statusText)
+
+        filesList = ListView(this)
+        filesAdapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, mutableListOf<String>())
+        filesList.adapter = filesAdapter
+        col.addView(filesList)
+
+        setContentView(root)
+    }
+
+    private fun tv(text: String, size: Float): TextView {
+        val t = TextView(this)
+        t.text = text
+        t.setTextSize(size)
+        t.setPadding(4, 10, 4, 4)
+        return t
+    }
+
+    private fun btn(label: String, lp: ViewGroup.LayoutParams, onClick: () -> Unit): Button {
+        val b = Button(this)
+        b.text = label
+        b.layoutParams = lp
+        b.setOnClickListener { onClick() }
+        return b
+    }
+
+    private fun appendStatus(msg: String) {
+        ui.post {
+            statusText.append(msg + "\n")
+            val parent = statusText.parent as? ViewGroup
+            parent?.let { p ->
+                statusText.post { p.scrollTo(0, statusText.bottom) }
+            }
+        }
+    }
+
+    private fun cookie(): String = prefs.getString("cookie", "") ?: ""
+
+    private fun checkSavedSession() {
+        val c = cookie()
+        if (c.isEmpty()) return
+        pool.execute {
+            val ok = try {
+                val r = getJson("https://drive.quark.cn/1/clouddrive/member?pr=ucpro&fr=pc&uc_param_str=&fetch_subscribe=true", c)
+                r != null && r.optInt("status") == 200
+            } catch (e: Exception) {
+                false
+            }
+            appendStatus(if (ok) "已加载登录会话，可直接解析下载" else "已保存的会话已失效，请重新登录")
+        }
+    }
+
+    // ---------- 登录 ----------
+
+    private fun doLogin() {
+        if (working) return
+        working = true
+        pool.execute {
+            try {
+                qrLoginFlow()
+            } finally {
+                working = false
+            }
+        }
+    }
+
+    private fun qrLoginFlow() {
+        var token: String = getQrToken() ?: run {
+            appendStatus("获取登录二维码失败")
+            return
+        }
+        for (attempt in 0 until 3) {
+            val qrUrl = "https://su.quark.cn/4_eMHBJ?token=" + token +
+                    "&client_id=532&ssb=weblogin&uc_param_str=&uc_biz_str=" +
+                    enc("S:custom|OPT:SAREA@0|OPT:IMMERSIVE@1|OPT:BACK_BTN_STYLE@0")
+            openQrUrl = qrUrl
+            showQr(qrUrl)
+            appendStatus("请扫码，或在夸克 App 中打开确认链接")
+            var ticket: String? = null
+            val deadline = System.currentTimeMillis() + 150_000
+            while (System.currentTimeMillis() < deadline) {
+                Thread.sleep(2000)
+                val r = try {
+                    getJson("https://uop.quark.cn/cas/ajax/getServiceTicketByQrcodeToken?client_id=532&v=1.2&token=" +
+                            enc(token) + "&request_id=" + UUID.randomUUID(), null)
+                } catch (e: Exception) {
+                    null
+                } ?: continue
+                ticket = r.optJSONObject("data")?.optJSONObject("members")?.optString("service_ticket")
+                if (!ticket.isNullOrEmpty()) break
+                if (r.optInt("status") == 50004002) break // 二维码过期，重新生成
+            }
+            if (!ticket.isNullOrEmpty()) {
+                if (exchangeTicket(ticket)) {
+                    appendStatus("登录成功")
+                    ui.post { qrImage.visibility = View.GONE }
+                    return
+                }
+                appendStatus("换取登录会话失败，请重试")
+                return
+            }
+            val newToken = getQrToken()
+            if (newToken == null) {
+                appendStatus("二维码刷新失败")
+                return
+            }
+            token = newToken
+            appendStatus("二维码已过期，已自动刷新")
+        }
+        appendStatus("登录超时")
+        ui.post { qrImage.visibility = View.GONE }
+    }
+
+    private fun getQrToken(): String? {
+        return try {
+            val r = getJson("https://uop.quark.cn/cas/ajax/getTokenForQrcodeLogin?client_id=532&v=1.2&request_id=" +
+                    UUID.randomUUID(), null)
+            r?.optJSONObject("data")?.optJSONObject("members")?.optString("token")?.takeIf { it.isNotEmpty() }
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    private fun showQr(url: String) {
+        val bmp = Bitmap.createBitmap(560, 560, Bitmap.Config.ARGB_8888)
+        try {
+            val matrix = QRCodeWriter().encode(url, BarcodeFormat.QR_CODE, 560, 560,
+                mapOf(EncodeHintType.MARGIN to 2, EncodeHintType.ERROR_CORRECTION to ErrorCorrectionLevel.M))
+            for (y in 0 until 560) {
+                for (x in 0 until 560) {
+                    bmp.setPixel(x, y, if (matrix[x, y]) Color.BLACK else Color.WHITE)
+                }
+            }
+            ui.post {
+                qrImage.setImageBitmap(bmp)
+                qrImage.visibility = View.VISIBLE
+            }
+        } catch (e: Exception) {
+            appendStatus("生成二维码失败: " + e.message)
+        }
+    }
+
+    private fun exchangeTicket(ticket: String): Boolean {
+        return try {
+            get("https://pan.quark.cn/account/info?st=" + enc(ticket) + "&lw=scan", loginClient)
+            val urls = listOf(
+                "https://pan.quark.cn/list",
+                "https://drive-pc.quark.cn/1/clouddrive/file/sort?pr=ucpro&fr=pc&uc_param_str=&pdir_fid=0&_page=1&_size=50&_fetch_total=1&_sort=file_type:asc,updated_at:desc",
+                "https://drive.quark.cn/1/clouddrive/member?pr=ucpro&fr=pc&uc_param_str=&fetch_subscribe=true"
+            )
+            for (u in urls) {
+                try {
+                    get(u, loginClient)
+                } catch (_: Exception) {
+                }
+            }
+            val jar = loginClient.cookieJar as AcceptAllJar
+            val c = jar.cookieString()
+            if (c.isBlank()) return false
+            prefs.edit().putString("cookie", c).apply()
+            true
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    private fun doLogout() {
+        val c = cookie()
+        pool.execute {
+            if (c.isNotEmpty()) {
+                try {
+                    get("https://pan.quark.cn/account/logout?callback=" + enc("https://pan.quark.cn"), client, c)
+                } catch (_: Exception) {
+                }
+            }
+            prefs.edit().remove("cookie").apply()
+            appendStatus("已退出登录")
+        }
+    }
+
+    // ---------- 解析 ----------
+
+    private fun doParse() {
+        val url = urlEdit.text.toString().trim()
+        if (url.isEmpty()) {
+            appendStatus("请先粘贴分享链接")
+            return
+        }
+        if (working) return
+        working = true
+        pool.execute {
+            try {
+                val (pwdId, passcode, startFid) = parseUrl(url) ?: return@execute
+                val realPwd = if (passcode.isEmpty()) pwdEdit.text.toString().trim() else passcode
+                val r = postJson("https://drive-pc.quark.cn/1/clouddrive/share/sharepage/token",
+                    JSONObject().put("pwd_id", pwdId).put("passcode", realPwd), cookie(),
+                    mapOf("Origin" to "https://pan.quark.cn", "Referer" to "https://pan.quark.cn/s/" + pwdId))
+                if (r == null || r.optInt("status") != 200 || !r.has("data")) {
+                    appendStatus("解析失败: " + (r?.optString("message") ?: "无响应"))
+                    return@execute
+                }
+                val stoken = (r.optJSONObject("data") ?: return@execute).optString("stoken")
+                val title = (r.optJSONObject("data") ?: return@execute).optString("title")
+                val tree = walkShare(pwdId, stoken, startFid, "")
+                shareTree.clear()
+                for ((fid, _, _, isDir, path) in tree) {
+                    shareTree.add(Pair(if (isDir) "[D] " + path else "    " + path, fid))
+                }
+                ui.post {
+                    val names = shareTree.map { it.first }
+                    filesAdapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, names)
+                    filesList.adapter = filesAdapter
+                }
+                appendStatus("解析完成: " + title + " 共 " + tree.size + " 项")
+            } catch (e: Exception) {
+                appendStatus("解析失败: " + e.message)
+            } finally {
+                working = false
+            }
+        }
+    }
+
+    private data class ShareEntry(val fid: String, val token: String, val name: String, val isDir: Boolean, val path: String)
+
+    private fun walkShare(pwdId: String, stoken: String, pdirFid: String, rel: String): List<ShareEntry> {
+        val out = mutableListOf<ShareEntry>()
+        var page = 1
+        while (true) {
+            val url = "https://drive-pc.quark.cn/1/clouddrive/share/sharepage/detail".toHttpUrl().newBuilder()
+                .addQueryParameter("pwd_id", pwdId)
+                .addQueryParameter("stoken", stoken)
+                .addQueryParameter("pdir_fid", pdirFid)
+                .addQueryParameter("force", "0")
+                .addQueryParameter("_page", page.toString())
+                .addQueryParameter("_size", "100")
+                .addQueryParameter("_fetch_total", "1")
+                .addQueryParameter("_sort", "file_type:asc,file_name:asc")
+                .addQueryParameter("ver", "2")
+                .build()
+            val r = getJson(url.toString(), cookie()) ?: return out
+            val data = r.optJSONObject("data") ?: return out
+            val items = data.optJSONArray("list") ?: JSONArray()
+            val total = data.optJSONObject("metadata")?.optInt("_total") ?: items.length()
+            for (i in 0 until items.length()) {
+                val it = items.optJSONObject(i) ?: continue
+                val isDir = it.optBoolean("dir")
+                val path = if (rel.isEmpty()) it.optString("file_name") else rel + "/" + it.optString("file_name")
+                out.add(ShareEntry(it.optString("fid"), it.optString("share_fid_token"), it.optString("file_name"), isDir, path))
+                if (isDir) out.addAll(walkShare(pwdId, stoken, it.optString("fid"), path))
+            }
+            if (page * 100 >= total) break
+            page += 1
+        }
+        return out
+    }
+
+    // ---------- 下载 ----------
+
+    private fun doDownload() {
+        val url = urlEdit.text.toString().trim()
+        if (url.isEmpty()) {
+            appendStatus("请先粘贴分享链接")
+            return
+        }
+        val dirUri = prefs.getString("dir_uri", "")
+        if (dirUri.isNullOrEmpty()) {
+            appendStatus("请选择下载目录")
+            pickDir()
+            return
+        }
+        if (cookie().isEmpty()) {
+            appendStatus("请先登录")
+            return
+        }
+        if (working) return
+        working = true
+        pool.execute {
+            try {
+                runDownload(url)
+            } catch (e: Exception) {
+                appendStatus("下载失败: " + e.message)
+            } finally {
+                working = false
+            }
+        }
+    }
+
+    private fun pickDir() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+        startActivityForResult(intent, 100)
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == 100 && resultCode == RESULT_OK && data?.data != null) {
+            try {
+                contentResolver.takePersistableUriPermission(data.data!!,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+            } catch (_: Exception) {
+            }
+            prefs.edit().putString("dir_uri", data.dataString).apply()
+            appendStatus("下载目录已设置，再次点击「下载全部」开始")
+        }
+    }
+
+    private fun runDownload(url: String) {
+        val c = cookie()
+        val (pwdId, passcode, startFid) = parseUrl(url) ?: return
+        val realPwd = if (passcode.isEmpty()) pwdEdit.text.toString().trim() else passcode
+        val r = postJson("https://drive-pc.quark.cn/1/clouddrive/share/sharepage/token",
+            JSONObject().put("pwd_id", pwdId).put("passcode", realPwd), c,
+            mapOf("Origin" to "https://pan.quark.cn", "Referer" to "https://pan.quark.cn/s/" + pwdId))
+        if (r == null || r.optInt("status") != 200 || !r.has("data")) {
+            appendStatus("解析失败: " + (r?.optString("message") ?: "无响应"))
+            return
+        }
+        val stoken = (r.optJSONObject("data") ?: return).optString("stoken")
+        val top = walkShare(pwdId, stoken, startFid, "")
+        if (top.isEmpty()) {
+            appendStatus("分享中没有文件")
+            return
+        }
+
+        val before = driveList(c, "0")
+        appendStatus("转存到网盘...")
+        saveEntries(c, pwdId, stoken, top)
+        val (mapping, created) = resolveSaved(c, top, before)
+
+        driveFiles.clear()
+        for (e in top) {
+            val newFid = mapping[e.fid] ?: continue
+            if (e.isDir) {
+                driveFiles.addAll(walkDrive(c, newFid, e.name))
+            } else {
+                driveFiles.add(arrayOf(newFid, e.name, 0L, e.name))
+            }
+        }
+        if (driveFiles.isEmpty()) {
+            appendStatus("转存后未找到文件")
+            return
+        }
+        appendStatus("共 " + driveFiles.size + " 个文件，获取直链...")
+        val urls = downloadUrls(c, driveFiles.map { it[0] as String })
+
+        val rootDoc = DocumentFile.fromTreeUri(this, Uri.parse(prefs.getString("dir_uri", "")!!))
+        if (rootDoc == null || !rootDoc.canWrite()) {
+            appendStatus("下载目录不可用，请重新选择")
+            return
+        }
+        var ok = 0
+        var fail = 0
+        for (f in driveFiles) {
+            val fid = f[0] as String
+            val path = f[1] as String
+            val size = f[2] as Long
+            val u = urls[fid]
+            if (u == null) {
+                fail++
+                appendStatus("跳过(无直链): " + path)
+                continue
+            }
+            if (downloadOne(c, u, rootDoc, path, size)) {
+                ok++
+                appendStatus("完成 $ok/" + driveFiles.size + ": " + path)
+            } else {
+                fail++
+                appendStatus("失败: " + path)
+            }
+        }
+
+        if (!keepSaved.isChecked && created.isNotEmpty()) {
+            deleteFiles(c, created)
+            appendStatus("已清理网盘转存副本")
+        } else if (!keepSaved.isChecked) {
+            appendStatus("转存命中网盘已有副本，未新建，无需清理")
+        }
+        appendStatus("下载完成: 成功 $ok 失败 $fail")
+    }
+
+    private fun resolveSaved(c: String, entries: List<ShareEntry>, before: List<JSONObject>):
+            Pair<MutableMap<String, String>, MutableSet<String>> {
+        val after = driveList(c, "0")
+        val beforeKeys = before.map { Pair(it.optString("file_name"), it.optBoolean("dir")) }.toSet()
+        val afterMap = HashMap<Pair<String, Boolean>, MutableList<String>>()
+        for (it in after) {
+            afterMap.getOrPut(Pair(it.optString("file_name"), it.optBoolean("dir"))) { mutableListOf() }
+                .add(it.optString("fid"))
+        }
+        val mapping = HashMap<String, String>()
+        val created = HashSet<String>()
+        for (e in entries) {
+            val key = Pair(e.name, e.isDir)
+            var chosen: String? = null
+            var fresh = false
+            val exact = afterMap[key]
+            if (exact != null && exact.isNotEmpty() && key !in beforeKeys) {
+                chosen = exact.removeAt(0)
+                fresh = true
+            } else {
+                for ((k, fids) in afterMap) {
+                    if (k.second == e.isDir && k.first.startsWith(e.name + "(") &&
+                        k !in beforeKeys && fids.isNotEmpty()) {
+                        chosen = fids.removeAt(0)
+                        fresh = true
+                        break
+                    }
+                }
+                if (chosen == null && exact != null && exact.isNotEmpty()) {
+                    chosen = exact.removeAt(0)
+                }
+            }
+            if (chosen == null) {
+                appendStatus("未在网盘定位到条目: " + e.name)
+                continue
+            }
+            mapping[e.fid] = chosen
+            if (fresh) created.add(chosen)
+        }
+        return Pair(mapping, created)
+    }
+
+    private fun saveEntries(c: String, pwdId: String, stoken: String, entries: List<ShareEntry>) {
+        if (entries.isEmpty()) return
+        val body = JSONObject()
+            .put("fid_list", JSONArray(entries.map { it.fid }))
+            .put("fid_token_list", JSONArray(entries.map { it.token }))
+            .put("to_pdir_fid", "0")
+            .put("pwd_id", pwdId)
+            .put("stoken", stoken)
+            .put("pdir_fid", "0")
+            .put("scene", "link")
+        val params = "pr=ucpro&fr=pc&uc_param_str=&app=clouddrive&__dt=" +
+                (System.currentTimeMillis() % 240000 + 60000) + "&__t=" + (System.currentTimeMillis() / 1000)
+        val r = postJson("https://drive-pc.quark.cn/1/clouddrive/share/sharepage/save?" + params, body, c,
+            mapOf("Origin" to "https://pan.quark.cn", "Referer" to "https://pan.quark.cn/s/" + pwdId))
+        val data = r?.optJSONObject("data") ?: return
+        val taskId = data.optString("task_id")
+        if (!data.optBoolean("task_sync") && taskId.isNotEmpty()) {
+            var retry = 0
+            while (true) {
+                Thread.sleep(1000)
+                val t = getJson("https://drive-pc.quark.cn/1/clouddrive/task?pr=ucpro&fr=pc&uc_param_str=&task_id=" +
+                        enc(taskId) + "&retry_index=" + retry, c) ?: break
+                val st = t.optJSONObject("data")?.optInt("status") ?: -1
+                if (st == 2 || st == 3) break
+                retry++
+            }
+        }
+    }
+
+    private fun driveList(c: String, pdirFid: String, page: Int = 1): List<JSONObject> {
+        val url = "https://drive-pc.quark.cn/1/clouddrive/file/sort".toHttpUrl().newBuilder()
+            .addQueryParameter("pr", "ucpro")
+            .addQueryParameter("fr", "pc")
+            .addQueryParameter("uc_param_str", "")
+            .addQueryParameter("pdir_fid", pdirFid)
+            .addQueryParameter("_page", page.toString())
+            .addQueryParameter("_size", "100")
+            .addQueryParameter("_fetch_total", "1")
+            .addQueryParameter("_sort", "file_type:asc,file_name:asc")
+            .build()
+        val r = getJson(url.toString(), c) ?: return emptyList()
+        val list = r.optJSONObject("data")?.optJSONArray("list") ?: JSONArray()
+        val out = mutableListOf<JSONObject>()
+        for (i in 0 until list.length()) list.optJSONObject(i)?.let { out.add(it) }
+        return out
+    }
+
+    private fun walkDrive(c: String, fid: String, rel: String): List<Array<Any>> {
+        val out = mutableListOf<Array<Any>>()
+        var page = 1
+        while (true) {
+            val items = driveList(c, fid, page)
+            if (items.isEmpty()) break
+            for (it in items) {
+                val path = if (rel.isEmpty()) it.optString("file_name") else rel + "/" + it.optString("file_name")
+                if (it.optBoolean("dir")) {
+                    out.addAll(walkDrive(c, it.optString("fid"), path))
+                } else {
+                    out.add(arrayOf(it.optString("fid"), path, it.optLong("size"), it.optString("file_name")))
+                }
+            }
+            if (items.size < 100) break
+            page += 1
+        }
+        return out
+    }
+
+    private fun downloadUrls(c: String, fids: List<String>): Map<String, String> {
+        val out = HashMap<String, String>()
+        var i = 0
+        while (i < fids.size) {
+            val batch = fids.subList(i, minOf(i + 50, fids.size))
+            val r = postJson("https://drive-pc.quark.cn/1/clouddrive/file/download?pr=ucpro&fr=pc",
+                JSONObject().put("fids", JSONArray(batch)), c, emptyMap())
+            if (r?.optInt("code") == 23018) {
+                appendStatus("账号触发风控(23018)，请稍后重试")
+                break
+            }
+            val list = r?.optJSONArray("data") ?: JSONArray()
+            for (j in 0 until list.length()) {
+                val f = list.optJSONObject(j) ?: continue
+                out[f.optString("fid")] = f.optString("download_url")
+            }
+            i += 50
+        }
+        return out
+    }
+
+    private fun downloadOne(c: String, url: String, rootDoc: DocumentFile, path: String, expectSize: Long): Boolean {
+        for (attempt in 0 until 2) {
+            try {
+                var doc = rootDoc
+                val parts = path.split("/")
+                for (i in 0 until parts.size - 1) {
+                    val name = parts[i]
+                    var child = doc.findFile(name)
+                    if (child == null || !child.isDirectory) child = doc.createDirectory(name)
+                    doc = child ?: throw RuntimeException("无法创建目录: " + name)
+                }
+                val name = parts.last()
+                var file = doc.findFile(name)
+                if (file != null && file.isFile && file.length() == expectSize && expectSize > 0) {
+                    return true // 已存在且大小一致，跳过
+                }
+                if (file != null && file.isFile) file.delete()
+                file = doc.createFile("application/zip", name)
+                    ?: throw RuntimeException("无法创建文件: " + name)
+                val req = Request.Builder().url(url)
+                    .header("User-Agent", UA)
+                    .header("Referer", "https://pan.quark.cn/")
+                    .header("Cookie", c)
+                    .get().build()
+                client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) throw RuntimeException("HTTP " + resp.code)
+                    val input = resp.body?.byteStream() ?: throw RuntimeException("空响应")
+                    contentResolver.openOutputStream(file.uri)?.use { out ->
+                        val buf = ByteArray(65536)
+                        var n: Int
+                        while (input.read(buf).also { n = it } != -1) out.write(buf, 0, n)
+                    } ?: throw RuntimeException("无法写入: " + name)
+                }
+                if (expectSize > 0 && file.length() != expectSize) {
+                    throw RuntimeException("大小不符")
+                }
+                return true
+            } catch (e: Exception) {
+                if (attempt == 0) {
+                    appendStatus("重试: " + path + " (" + e.message + ")")
+                    Thread.sleep(2000)
+                } else {
+                    appendStatus("下载失败: " + path + " (" + e.message + ")")
+                }
+            }
+        }
+        return false
+    }
+
+    private fun deleteFiles(c: String, fids: Set<String>) {
+        try {
+            postJson("https://drive-pc.quark.cn/1/clouddrive/file/delete?pr=ucpro&fr=pc",
+                JSONObject().put("action_type", 2).put("filelist", JSONArray(fids.toList())).put("exclude_fids", JSONArray()),
+                c, emptyMap())
+        } catch (e: Exception) {
+            appendStatus("清理转存失败: " + e.message)
+        }
+    }
+
+    // ---------- HTTP ----------
+
+    private fun get(url: String, cl: OkHttpClient, c: String? = null): String? {
+        val b = Request.Builder().url(url).header("User-Agent", UA)
+        if (c != null) b.header("Cookie", c)
+        cl.newCall(b.get().build()).execute().use { resp ->
+            return resp.body?.string()
+        }
+    }
+
+    private fun getJson(url: String, c: String?): JSONObject? {
+        val body = get(url, client, c) ?: return null
+        return try {
+            JSONObject(body)
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    private fun postJson(url: String, body: JSONObject, c: String?, extra: Map<String, String>): JSONObject? {
+        val b = Request.Builder().url(url)
+            .header("User-Agent", UA)
+            .header("Content-Type", "application/json")
+        if (c != null && c.isNotEmpty()) b.header("Cookie", c)
+        for ((k, v) in extra) b.header(k, v)
+        b.post(body.toString().toRequestBody("application/json".toMediaType()))
+        client.newCall(b.build()).execute().use { resp ->
+            val text = resp.body?.string() ?: return null
+            return try {
+                JSONObject(text)
+            } catch (e: Exception) {
+                null
+            }
+        }
+    }
+
+    private fun parseUrl(url: String): Triple<String, String, String>? {
+        val m = Regex("pan\\.quark\\.cn/s/([0-9a-zA-Z]+)").find(url) ?: return null
+        val pwdId = m.groupValues[1]
+        val pm = Regex("[?&]pwd=([0-9a-zA-Z]+)").find(url)
+        val passcode = pm?.groupValues?.get(1) ?: ""
+        val fm = Regex("#/list/share/([0-9a-zA-Z]+)").find(url)
+        val startFid = fm?.groupValues?.get(1) ?: "0"
+        return Triple(pwdId, passcode, startFid)
+    }
+
+    private fun enc(s: String): String {
+        return java.net.URLEncoder.encode(s, "UTF-8")
+    }
+
+    companion object {
+        private val UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
+                "(KHTML, like Gecko) quark-cloud-drive/3.14.2 Chrome/112.0.5615.165 " +
+                "Electron/24.1.3.8 Safari/537.36 Channel/pckk_other_ch"
+    }
+
+    class AcceptAllJar : CookieJar {
+        private val store = LinkedHashMap<String, Cookie>()
+
+        override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
+            for (c in cookies) store[c.domain + "|" + c.name] = c
+        }
+
+        override fun loadForRequest(url: HttpUrl): List<Cookie> {
+            val out = mutableListOf<Cookie>()
+            for (c in store.values) {
+                val d = c.domain.removePrefix(".")
+                if (url.host == d || url.host.endsWith("." + d)) out.add(c)
+            }
+            return out
+        }
+
+        fun cookieString(): String = store.values.joinToString("; ") { it.name + "=" + it.value }
+    }
+}
