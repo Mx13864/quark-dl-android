@@ -100,9 +100,21 @@ class MainActivity : Activity() {
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) uc-cloud-drive/2.5.20 Chrome/100.0.4896.160 Electron/18.3.5.4-b478491100 Safari/537.36 Channel/ucpan_other_ch",
         "cookie_uc", "save_fid_uc", "save_path_uc", "&sys=win32&ve=1.8.8", true
     )
+    private val lanzouUa = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+    private val panLanzou = PanCfg(
+        "蓝奏", "https://pan.lanzouo.com", "https://pan.lanzouo.com", "ucpro", lanzouUa,
+        "cookie_lanzou", "save_fid_lanzou", "save_path_lanzou", "", false
+    )
     private var pan = panQuark
     private lateinit var panQuarkChip: Button
     private lateinit var panUcChip: Button
+    private lateinit var panLanzouChip: Button
+    private var lanzouUrl = ""
+    private var lanzouName = ""
+    private var lanzouSize = 0L
+    private var lanzouShareUrl = ""
+    private var dlUa = ""
+    private var dlReferer = ""
 
     private var savePdirFid = "0"
     private var savePdirPath = ""
@@ -195,7 +207,11 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         prefs = getSharedPreferences("quarkdl", MODE_PRIVATE)
-        pan = if ((prefs.getString("provider", "夸克") ?: "夸克") == "UC") panUc else panQuark
+        pan = when (prefs.getString("provider", "夸克") ?: "夸克") {
+            "UC" -> panUc
+            "蓝奏" -> panLanzou
+            else -> panQuark
+        }
         savePdirFid = prefs.getString(pan.saveFidKey, "0") ?: "0"
         savePdirPath = prefs.getString(pan.savePathKey, "") ?: ""
         buildUi()
@@ -301,9 +317,17 @@ class MainActivity : Activity() {
     }
 
     private fun setLoginBadge(ok: Boolean) {
+        val p = pan
         ui.post {
             val bg = GradientDrawable()
             bg.cornerRadius = dp(20).toFloat()
+            if (p === panLanzou) {
+                bg.setColor(Color.parseColor("#E8F0FE"))
+                loginBadge.setTextColor(Color.parseColor("#1677FF"))
+                loginBadge.text = "免登录"
+                loginBadge.background = bg
+                return@post
+            }
             if (ok) {
                 bg.setColor(Color.parseColor("#E8F7EE"))
                 loginBadge.setTextColor(Color.parseColor("#16A34A"))
@@ -394,6 +418,13 @@ class MainActivity : Activity() {
         ucLp.leftMargin = dp(8)
         panUcChip.layoutParams = ucLp
         panRow.addView(panUcChip)
+        panLanzouChip = Button(this)
+        panLanzouChip.text = "蓝奏云"
+        panLanzouChip.setOnClickListener { switchPan(panLanzou) }
+        val lzLp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        lzLp.leftMargin = dp(8)
+        panLanzouChip.layoutParams = lzLp
+        panRow.addView(panLanzouChip)
 
         // 分享链接
         val inputCard = card(col)
@@ -725,6 +756,10 @@ class MainActivity : Activity() {
     // ---------- 网盘浏览 ----------
 
     private fun doDriveList() {
+        if (pan === panLanzou) {
+            appendStatus("蓝奏云免登录下载分享，无需网盘浏览；请直接粘贴分享链接")
+            return
+        }
         if (cookie().isEmpty()) {
             appendStatus("请先登录后再查看网盘")
             return
@@ -786,6 +821,10 @@ class MainActivity : Activity() {
     // ---------- 转存目录 ----------
 
     private fun startPickSaveDir() {
+        if (pan === panLanzou) {
+            appendStatus("蓝奏云无需设置转存目录")
+            return
+        }
         if (cookie().isEmpty()) {
             appendStatus("请先登录")
             return
@@ -821,6 +860,10 @@ class MainActivity : Activity() {
     // ---------- 网盘文件操作 ----------
 
     private fun promptMkdir() {
+        if (pan === panLanzou) {
+            appendStatus("蓝奏云不支持网盘管理")
+            return
+        }
         if (cookie().isEmpty()) {
             appendStatus("请先登录")
             return
@@ -966,6 +1009,10 @@ class MainActivity : Activity() {
     // ---------- 登录 ----------
 
     private fun doLogin() {
+        if (pan === panLanzou) {
+            appendStatus("蓝奏云分享下载免登录，直接粘贴链接解析即可")
+            return
+        }
         if (working) return
         if (pan === panUc) {
             ucWebLogin()
@@ -1128,6 +1175,10 @@ class MainActivity : Activity() {
     }
 
     private fun doLogout() {
+        if (pan === panLanzou) {
+            appendStatus("蓝奏云免登录，无需退出")
+            return
+        }
         val c = cookie()
         pool.execute {
             if (c.isNotEmpty() && pan === panQuark) {
@@ -1166,6 +1217,11 @@ class MainActivity : Activity() {
         val url = urlEdit.text.toString().trim()
         if (url.isEmpty()) {
             appendStatus("请先粘贴分享链接")
+            return
+        }
+        detectPan(url)
+        if (pan === panLanzou) {
+            doLanzouParse(url)
             return
         }
         if (working) return
@@ -1454,10 +1510,12 @@ class MainActivity : Activity() {
     }
 
     private fun buildGet(url: String, c: String, range: String? = null): Request {
+        val ua = if (dlUa.isNotEmpty()) dlUa else pan.ua
+        val ref = if (dlReferer.isNotEmpty()) dlReferer else pan.web + "/"
         val b = Request.Builder().url(url)
-            .header("User-Agent", pan.ua)
-            .header("Referer", pan.web + "/")
-            .header("Cookie", c)
+            .header("User-Agent", ua)
+            .header("Referer", ref)
+        if (c.isNotEmpty()) b.header("Cookie", c)
         if (range != null) b.header("Range", range)
         return b.get().build()
     }
@@ -1794,6 +1852,10 @@ class MainActivity : Activity() {
             pickDir()
             return
         }
+        if (pan === panLanzou) {
+            downloadLanzou()
+            return
+        }
         if (cookie().isEmpty()) {
             appendStatus("请先登录")
             return
@@ -1882,6 +1944,7 @@ class MainActivity : Activity() {
         when (listSource) {
             "drive" -> downloadSelectedDrive(rows)
             "share" -> downloadSelectedShare(rows)
+            "lanzou" -> downloadLanzou()
             else -> appendStatus("当前列表不支持下载")
         }
     }
@@ -2060,6 +2123,7 @@ class MainActivity : Activity() {
     private fun updatePanChips() {
         styleChip(panQuarkChip, pan === panQuark)
         styleChip(panUcChip, pan === panUc)
+        styleChip(panLanzouChip, pan === panLanzou)
     }
 
     private fun switchPan(target: PanCfg) {
@@ -2080,7 +2144,7 @@ class MainActivity : Activity() {
             updatePanChips()
         }
         checkSavedSession()
-        appendStatus("已切换到 " + pan.name + " 网盘")
+        appendStatus(if (pan === panLanzou) "已切换到蓝奏云（免登录，粘贴分享链接即可）" else "已切换到 " + pan.name + " 网盘")
     }
 
     private fun detectPan(url: String) {
@@ -2088,6 +2152,284 @@ class MainActivity : Activity() {
         when {
             host.endsWith("uc.cn") && pan !== panUc -> switchPan(panUc)
             host.endsWith("quark.cn") && pan !== panQuark -> switchPan(panQuark)
+            host.contains("lanzou") && pan !== panLanzou -> switchPan(panLanzou)
+        }
+    }
+
+    // ---------- 蓝奏云（免登录） ----------
+
+    private class LanzouRes(val name: String, val size: Long, val url: String)
+
+    private fun removeHtmlComments(html: String): String = html.replace(Regex("<!--[\\s\\S]*?-->"), "")
+
+    private fun acwScV2(arg1: String): String {
+        val v1 = intArrayOf(15, 35, 29, 24, 33, 16, 1, 38, 10, 9, 19, 31, 40, 27, 22, 23, 25, 13, 6, 11, 39, 18, 20, 8, 14, 21, 32, 26, 2, 30, 7, 4, 17, 5, 3, 28, 34, 37, 12, 36)
+        val v2 = Array(40) { "" }
+        for (i in arg1.indices) {
+            for (j in v1.indices) if (v1[j] == i + 1) v2[j] = arg1[i].toString()
+        }
+        val mixed = v2.joinToString("")
+        val key = "3000176000856006061501533003690027800375"
+        val sb = StringBuilder()
+        var i = 0
+        while (i + 2 <= minOf(mixed.length, key.length)) {
+            val a = mixed.substring(i, i + 2).toInt(16)
+            val b = key.substring(i, i + 2).toInt(16)
+            sb.append(String.format("%02x", a xor b))
+            i += 2
+        }
+        return sb.toString()
+    }
+
+    private fun parseLanzouSize(txt: String?): Long {
+        if (txt == null) return 0
+        val t = txt.replace(",", "").trim()
+        val num = Regex("[\\d.]+").find(t)?.value?.toDoubleOrNull() ?: return 0
+        return when (t.lastOrNull()?.uppercaseChar()) {
+            'K' -> (num * 1024).toLong()
+            'M' -> (num * 1024 * 1024).toLong()
+            'B' -> num.toLong()
+            else -> 0
+        }
+    }
+
+    private fun lanzouFetch(lc: OkHttpClient, url: String, referer: String): String {
+        val req = Request.Builder().url(url)
+            .header("User-Agent", lanzouUa)
+            .header("Referer", referer)
+            .get().build()
+        lc.newCall(req).execute().use { return it.body?.string() ?: "" }
+    }
+
+    private fun lanzouResolve(shareUrl: String, pwd: String, errs: MutableList<String>): LanzouRes? {
+        val host = Regex("^https?://[^/]+").find(shareUrl)?.value ?: run {
+            errs.add("链接格式不正确")
+            return null
+        }
+        if (Regex("lanzou[a-z]*\\.com/(s/)?b[a-zA-Z0-9]{5,}").containsMatchIn(shareUrl)) {
+            errs.add("暂不支持文件夹分享，请使用单文件分享链接")
+            return null
+        }
+        val jar = AcceptAllJar()
+        var lc = OkHttpClient.Builder().cookieJar(jar).followRedirects(true).build()
+        var html = lanzouFetch(lc, shareUrl, host + "/")
+        if (html.contains("acw_sc__v2")) {
+            val arg1 = Regex("arg1='([0-9A-Z]+)'").find(html)?.groupValues?.get(1) ?: ""
+            if (arg1.isNotEmpty()) {
+                val hostName = Regex("^https?://([^/]+)").find(shareUrl)?.groupValues?.get(1) ?: ""
+                try {
+                    jar.saveFromResponse(shareUrl.toHttpUrl(), listOf(
+                        Cookie.Builder().domain(hostName).path("/").name("acw_sc__v2").value(acwScV2(arg1)).build()
+                    ))
+                } catch (_: Exception) {
+                }
+                html = lanzouFetch(lc, shareUrl, host + "/")
+            }
+        }
+        html = removeHtmlComments(html)
+        if (html.contains("文件取消") || html.contains("文件不存在")) {
+            errs.add("文件已取消或不存在")
+            return null
+        }
+        var name = "lanzou_file"
+        var size = 0L
+        val pwdProtected = html.contains("id=\"pwdload\"") || html.contains("id=\"passwddiv\"")
+        val ajaxUrl: String
+        val form: okhttp3.FormBody.Builder
+        if (pwdProtected) {
+            if (pwd.isEmpty()) {
+                errs.add("该分享需要提取码，请在提取码框填写")
+                return null
+            }
+            val sign = Regex("sign=(\\w+?)&").find(html)?.groupValues?.get(1) ?: run {
+                errs.add("解析提取码页面失败")
+                return null
+            }
+            ajaxUrl = host + "/ajaxm.php"
+            form = okhttp3.FormBody.Builder()
+                .add("action", "downprocess").add("sign", sign).add("p", pwd)
+        } else {
+            val para = Regex("<iframe.*?src=\"(.+?)\"").find(html)?.groupValues?.get(1) ?: run {
+                errs.add("解析分享页失败")
+                return null
+            }
+            val signPage = removeHtmlComments(lanzouFetch(lc, host + para, shareUrl))
+            var sig = Regex("'sign':(.+?),").find(signPage)?.groupValues?.get(1) ?: run {
+                errs.add("解析签名失败")
+                return null
+            }
+            if (sig.length < 20) {
+                val varName = sig.trim().trim('\'', '"')
+                sig = Regex("var\\s+" + Regex.escape(varName) + "\\s*=\\s*'(.+?)';").find(signPage)?.groupValues?.get(1) ?: run {
+                    errs.add("解析签名变量失败")
+                    return null
+                }
+            }
+            name = listOf(
+                Regex("<title>(.+?) - 蓝奏云</title>"),
+                Regex("<div class=\"filethetext\".+?>([^<>]+?)</div>"),
+                Regex("var filename = '(.+?)';"),
+                Regex("id=\"filenajax\">(.+?)</div>")
+            ).firstNotNullOfOrNull { it.find(html)?.groupValues?.get(1) } ?: "lanzou_file"
+            name = name.replace("*", "_")
+            size = parseLanzouSize(Regex("大小.+?(\\d[\\d.,]+\\s?[BKM]?)<").find(html)?.groupValues?.get(1))
+            ajaxUrl = host + "/ajaxm.php"
+            form = okhttp3.FormBody.Builder()
+                .add("action", "downprocess").add("sign", sig).add("ves", "1")
+            if (shareUrl.contains("?webpage=")) {
+                val webSign = Regex("var a?websigna?\\s*=\\s*'(.+?)';").find(signPage)?.groupValues?.get(1) ?: ""
+                val webKey = Regex("var c?websignkeyc?\\s*=\\s*'(.+?)';").find(signPage)?.groupValues?.get(1) ?: ""
+                form.add("websign", webSign).add("websignkey", webKey)
+            }
+        }
+        val postReq = Request.Builder().url(ajaxUrl)
+            .header("User-Agent", lanzouUa)
+            .header("Referer", shareUrl)
+            .post(form.build()).build()
+        val respText = lc.newCall(postReq).execute().use { it.body?.string() ?: "" }
+        val js = try {
+            JSONObject(respText)
+        } catch (e: Exception) {
+            null
+        } ?: run {
+            errs.add("直链接口返回异常")
+            return null
+        }
+        if (js.optInt("zt") != 1) {
+            errs.add("提取码错误或文件不可用")
+            return null
+        }
+        if (pwdProtected) {
+            val inf = js.optString("inf").replace("*", "_")
+            if (inf.isNotEmpty()) name = inf
+            try {
+                val second = removeHtmlComments(lanzouFetch(lc, shareUrl, host + "/"))
+                val sz = Regex("大小.+?(\\d[\\d.,]+\\s?[BKM]?)<").find(second)?.groupValues?.get(1)
+                size = parseLanzouSize(sz)
+            } catch (_: Exception) {
+            }
+        }
+        val dom = js.optString("dom")
+        val rel = js.optString("url")
+        val fakeUrl = dom + "/file/" + rel
+        val noRedirect = lc.newBuilder().followRedirects(false).build()
+        val dlReq = Request.Builder().url(fakeUrl)
+            .header("User-Agent", lanzouUa)
+            .header("Referer", shareUrl)
+            .get().build()
+        noRedirect.newCall(dlReq).execute().use { resp ->
+            val loc = resp.header("Location")
+            if (resp.code in 300..399 && !loc.isNullOrEmpty()) {
+                return LanzouRes(name, size, loc)
+            }
+            val body = resp.body?.string() ?: ""
+            if (body.contains("网络异常")) {
+                val fileToken = Regex("'file':'(.+?)'").find(body)?.groupValues?.get(1)
+                val fileSign = Regex("'sign':'(.+?)'").find(body)?.groupValues?.get(1)
+                if (fileToken != null && fileSign != null) {
+                    Thread.sleep(2000)
+                    val cf = okhttp3.FormBody.Builder()
+                        .add("file", fileToken).add("el", "2").add("sign", fileSign).build()
+                    val checkReq = Request.Builder().url("https://vip.d0.baidupan.com/file/ajax.php")
+                        .header("User-Agent", lanzouUa)
+                        .post(cf).build()
+                    val checkBody = lc.newCall(checkReq).execute().use { it.body?.string() ?: "" }
+                    val u = try {
+                        JSONObject(checkBody).optString("url")
+                    } catch (e: Exception) {
+                        ""
+                    }
+                    if (u.isNotEmpty()) return LanzouRes(name, size, u)
+                }
+                errs.add("触发验证码，请稍后重试")
+                return null
+            }
+            errs.add("未获取到直链（HTTP " + resp.code + "）")
+            return null
+        }
+    }
+
+    private fun doLanzouParse(shareUrl: String) {
+        if (working) return
+        working = true
+        pool.execute {
+            try {
+                val pwd = pwdEdit.text.toString().trim()
+                val errs = mutableListOf<String>()
+                val res = lanzouResolve(shareUrl, pwd, errs) ?: run {
+                    appendStatus("蓝奏云解析失败: " + errs.joinToString())
+                    return@execute
+                }
+                lanzouUrl = res.url
+                lanzouName = res.name
+                lanzouSize = res.size
+                lanzouShareUrl = shareUrl
+                listSource = "lanzou"
+                renderList(listOf(ListRow(res.name, meta = fmtSize(res.size) + " · 蓝奏云直链已获取",
+                    icon = fileIcon(res.name), fid = "lanzou", name = res.name, size = res.size,
+                    onTap = { downloadLanzou() })))
+                appendStatus("解析完成: " + res.name + " (" + fmtSize(res.size) + ")")
+            } catch (e: Exception) {
+                appendStatus("解析失败: " + e.message)
+            } finally {
+                working = false
+            }
+        }
+    }
+
+    private fun downloadLanzou() {
+        val shareUrl = lanzouShareUrl.ifEmpty { urlEdit.text.toString().trim() }
+        if (shareUrl.isEmpty()) {
+            appendStatus("请先粘贴蓝奏云分享链接")
+            return
+        }
+        val dirUri = requireDownloadDir() ?: return
+        if (working) return
+        working = true
+        pool.execute {
+            try {
+                val pwd = pwdEdit.text.toString().trim()
+                val res = if (lanzouUrl.isNotEmpty() && lanzouShareUrl == shareUrl) {
+                    LanzouRes(lanzouName, lanzouSize, lanzouUrl)
+                } else {
+                    val errs = mutableListOf<String>()
+                    val r = lanzouResolve(shareUrl, pwd, errs)
+                    if (r == null) {
+                        appendStatus("蓝奏云解析失败: " + errs.joinToString())
+                        return@execute
+                    }
+                    lanzouUrl = r.url
+                    lanzouName = r.name
+                    lanzouSize = r.size
+                    lanzouShareUrl = shareUrl
+                    r
+                }
+                val rootDoc = DocumentFile.fromTreeUri(this, Uri.parse(dirUri))
+                if (rootDoc == null || !rootDoc.canWrite()) {
+                    appendStatus("下载目录不可用，请重新设置")
+                    return@execute
+                }
+                dlUa = lanzouUa
+                dlReferer = shareUrl
+                appendStatus("开始下载: " + res.name)
+                val ok = downloadOne("", {
+                    if (lanzouUrl.isNotEmpty()) lanzouUrl
+                    else {
+                        val e2 = mutableListOf<String>()
+                        lanzouResolve(shareUrl, pwd, e2)?.also {
+                            lanzouUrl = it.url
+                        }?.url
+                    }
+                }, rootDoc, res.name, res.size)
+                appendStatus(if (ok) "完成: " + res.name else "失败: " + res.name)
+            } catch (e: Exception) {
+                appendStatus("下载失败: " + e.message)
+            } finally {
+                dlUa = ""
+                dlReferer = ""
+                working = false
+                hideProgress()
+            }
         }
     }
 
