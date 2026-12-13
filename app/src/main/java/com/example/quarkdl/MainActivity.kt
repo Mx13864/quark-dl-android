@@ -17,6 +17,9 @@ import android.os.Looper
 import android.text.TextUtils
 import android.view.View
 import android.view.ViewGroup
+import android.webkit.CookieManager
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
@@ -74,6 +77,33 @@ class MainActivity : Activity() {
     private val driveStack = ArrayDeque<Pair<String, String>>()
     private var working = false
 
+    private class PanCfg(
+        val name: String,
+        val api: String,
+        val web: String,
+        val pr: String,
+        val ua: String,
+        val cookieKey: String,
+        val saveFidKey: String,
+        val savePathKey: String,
+        val extraQuery: String,
+        val csrf: Boolean
+    )
+
+    private val panQuark = PanCfg(
+        "夸克", "https://drive-pc.quark.cn", "https://pan.quark.cn", "ucpro",
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) quark-cloud-drive/3.14.2 Chrome/112.0.5615.165 Electron/24.1.3.8 Safari/537.36 Channel/pckk_other_ch",
+        "cookie", "save_fid", "save_path", "", false
+    )
+    private val panUc = PanCfg(
+        "UC", "https://pc-api.uc.cn", "https://drive.uc.cn", "UCBrowser",
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) uc-cloud-drive/2.5.20 Chrome/100.0.4896.160 Electron/18.3.5.4-b478491100 Safari/537.36 Channel/ucpan_other_ch",
+        "cookie_uc", "save_fid_uc", "save_path_uc", "&sys=win32&ve=1.8.8", true
+    )
+    private var pan = panQuark
+    private lateinit var panQuarkChip: Button
+    private lateinit var panUcChip: Button
+
     private var savePdirFid = "0"
     private var savePdirPath = ""
     private var pickSaveMode = false
@@ -129,7 +159,7 @@ class MainActivity : Activity() {
     }
 
     private fun mergeCookie(updates: Map<String, String>) {
-        val cur = prefs.getString("cookie", "") ?: ""
+        val cur = prefs.getString(pan.cookieKey, "") ?: ""
         if (cur.isEmpty() || updates.isEmpty()) return
         val map = LinkedHashMap<String, String>()
         for (p in cur.split("; ")) {
@@ -145,14 +175,14 @@ class MainActivity : Activity() {
             }
         }
         if (changed) {
-            prefs.edit().putString("cookie", map.entries.joinToString("; ") { it.key + "=" + it.value }).apply()
+            prefs.edit().putString(pan.cookieKey, map.entries.joinToString("; ") { it.key + "=" + it.value }).apply()
         }
     }
 
     private fun refreshPuus(c: String) {
         if (c.isEmpty()) return
         try {
-            getJson("https://drive-pc.quark.cn/1/clouddrive/config?pr=ucpro&fr=pc", c)
+            getJson(pan.api + "/1/clouddrive/config?" + q(), c)
         } catch (_: Exception) {
         }
     }
@@ -165,8 +195,9 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         prefs = getSharedPreferences("quarkdl", MODE_PRIVATE)
-        savePdirFid = prefs.getString("save_fid", "0") ?: "0"
-        savePdirPath = prefs.getString("save_path", "") ?: ""
+        pan = if ((prefs.getString("provider", "夸克") ?: "夸克") == "UC") panUc else panQuark
+        savePdirFid = prefs.getString(pan.saveFidKey, "0") ?: "0"
+        savePdirPath = prefs.getString(pan.savePathKey, "") ?: ""
         buildUi()
         checkSavedSession()
     }
@@ -345,6 +376,24 @@ class MainActivity : Activity() {
         loginBadge.setTextSize(11f)
         loginBadge.setPadding(dp(10), dp(4), dp(10), dp(4))
         header.addView(loginBadge)
+
+        val panRow = LinearLayout(this)
+        panRow.orientation = LinearLayout.HORIZONTAL
+        val panLp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        panLp.topMargin = dp(10)
+        panRow.layoutParams = panLp
+        col.addView(panRow)
+        panQuarkChip = Button(this)
+        panQuarkChip.text = "夸克网盘"
+        panQuarkChip.setOnClickListener { switchPan(panQuark) }
+        panRow.addView(panQuarkChip)
+        panUcChip = Button(this)
+        panUcChip.text = "UC 网盘"
+        panUcChip.setOnClickListener { switchPan(panUc) }
+        val ucLp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        ucLp.leftMargin = dp(8)
+        panUcChip.layoutParams = ucLp
+        panRow.addView(panUcChip)
 
         // 分享链接
         val inputCard = card(col)
@@ -534,6 +583,7 @@ class MainActivity : Activity() {
         footer.layoutParams = footerLp
         col.addView(footer)
 
+        updatePanChips()
         setLoginBadge(false)
         setContentView(root)
     }
@@ -754,7 +804,7 @@ class MainActivity : Activity() {
     private fun confirmPickSaveDir() {
         savePdirFid = driveFid
         savePdirPath = drivePath
-        prefs.edit().putString("save_fid", savePdirFid).putString("save_path", savePdirPath).apply()
+        prefs.edit().putString(pan.saveFidKey, savePdirFid).putString(pan.savePathKey, savePdirPath).apply()
         pickSaveMode = false
         pickBar.visibility = View.GONE
         appendStatus("转存目录已设置：我的网盘" + savePdirPath)
@@ -788,7 +838,7 @@ class MainActivity : Activity() {
                     .put("file_name", name)
                     .put("dir", true)
                     .put("exclude_fids", JSONArray())
-                val r = postJson("https://drive-pc.quark.cn/1/clouddrive/file?pr=ucpro&fr=pc&uc_param_str=",
+                val r = postJson(pan.api + "/1/clouddrive/file?" + q(),
                     body, cookie(), emptyMap())
                 if (r != null && r.optInt("status") == 200) appendStatus("已新建文件夹: " + name)
                 else appendStatus("新建失败: " + (r?.optString("message") ?: "无响应"))
@@ -820,7 +870,7 @@ class MainActivity : Activity() {
         working = true
         pool.execute {
             try {
-                val r = postJson("https://drive-pc.quark.cn/1/clouddrive/file/rename?pr=ucpro&fr=pc&uc_param_str=",
+                val r = postJson(pan.api + "/1/clouddrive/file/rename?" + q(),
                     JSONObject().put("fid", fid).put("file_name", newName), cookie(), emptyMap())
                 if (r != null && r.optInt("status") == 200) appendStatus("已重命名: " + newName)
                 else appendStatus("重命名失败: " + (r?.optString("message") ?: "无响应"))
@@ -917,6 +967,10 @@ class MainActivity : Activity() {
 
     private fun doLogin() {
         if (working) return
+        if (pan === panUc) {
+            ucWebLogin()
+            return
+        }
         working = true
         pool.execute {
             try {
@@ -925,6 +979,51 @@ class MainActivity : Activity() {
                 working = false
             }
         }
+    }
+
+    private fun ucWebLogin() {
+        val web = WebView(this)
+        web.settings.javaScriptEnabled = true
+        web.settings.domStorageEnabled = true
+        web.settings.loadWithOverviewMode = true
+        web.settings.useWideViewPort = true
+        web.minimumHeight = dp(480)
+        web.webViewClient = WebViewClient()
+        CookieManager.getInstance().setAcceptCookie(true)
+        web.loadUrl(pan.web + "/")
+        val dlg = AlertDialog.Builder(this)
+            .setTitle("登录 UC 网盘")
+            .setView(web)
+            .setPositiveButton("完成", null)
+            .setNegativeButton("取消", null)
+            .create()
+        dlg.setOnShowListener {
+            dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                pool.execute {
+                    val c = CookieManager.getInstance().getCookie(pan.web) ?: ""
+                    if (!c.contains("__puus") && !c.contains("__pus")) {
+                        appendStatus("未检测到 UC 登录态，请先在页面中完成登录")
+                        return@execute
+                    }
+                    prefs.edit().putString(pan.cookieKey, c).apply()
+                    try {
+                        getJson(pan.api + "/1/clouddrive/config?" + q(), c)
+                    } catch (_: Exception) {
+                    }
+                    val ok = try {
+                        val r = getJson(pan.api + "/1/clouddrive/member?" + q() + "&fetch_subscribe=true", c)
+                        r != null && r.optInt("status") == 200
+                    } catch (e: Exception) {
+                        false
+                    }
+                    setLoginBadge(ok)
+                    appendStatus(if (ok) "UC 登录成功" else "UC 登录态校验失败，请重试")
+                    if (ok) ui.post { dlg.dismiss() }
+                }
+            }
+        }
+        appendStatus("在页面中登录 UC 账号，完成后点「完成」")
+        dlg.show()
     }
 
     private fun qrLoginFlow() {
@@ -1021,7 +1120,7 @@ class MainActivity : Activity() {
             val jar = loginClient.cookieJar as AcceptAllJar
             val c = jar.cookieString()
             if (c.isBlank()) return false
-            prefs.edit().putString("cookie", c).apply()
+            prefs.edit().putString(pan.cookieKey, c).apply()
             true
         } catch (e: Exception) {
             false
@@ -1031,13 +1130,13 @@ class MainActivity : Activity() {
     private fun doLogout() {
         val c = cookie()
         pool.execute {
-            if (c.isNotEmpty()) {
+            if (c.isNotEmpty() && pan === panQuark) {
                 try {
                     get("https://pan.quark.cn/account/logout?callback=" + enc("https://pan.quark.cn"), client, c)
                 } catch (_: Exception) {
                 }
             }
-            prefs.edit().remove("cookie").apply()
+            prefs.edit().remove(pan.cookieKey).apply()
             setLoginBadge(false)
             appendStatus("已退出登录")
         }
@@ -1045,10 +1144,13 @@ class MainActivity : Activity() {
 
     private fun checkSavedSession() {
         val c = cookie()
-        if (c.isEmpty()) return
+        if (c.isEmpty()) {
+            setLoginBadge(false)
+            return
+        }
         pool.execute {
             val ok = try {
-                val r = getJson("https://drive.quark.cn/1/clouddrive/member?pr=ucpro&fr=pc&uc_param_str=&fetch_subscribe=true", c)
+                val r = getJson(pan.api + "/1/clouddrive/member?" + q() + "&fetch_subscribe=true", c)
                 r != null && r.optInt("status") == 200
             } catch (e: Exception) {
                 false
@@ -1075,9 +1177,9 @@ class MainActivity : Activity() {
                     return@execute
                 }
                 val realPwd = if (passcode.isEmpty()) pwdEdit.text.toString().trim() else passcode
-                val r = postJson("https://drive-pc.quark.cn/1/clouddrive/share/sharepage/token",
+                val r = postJson(pan.api + "/1/clouddrive/share/sharepage/token",
                     JSONObject().put("pwd_id", pwdId).put("passcode", realPwd), cookie(),
-                    mapOf("Origin" to "https://pan.quark.cn", "Referer" to "https://pan.quark.cn/s/" + pwdId))
+                    originHeaders(pwdId))
                 if (r == null || r.optInt("status") != 200 || !r.has("data")) {
                     appendStatus("解析失败: " + (r?.optString("message") ?: "无响应"))
                     return@execute
@@ -1106,18 +1208,11 @@ class MainActivity : Activity() {
         val out = mutableListOf<ShareEntry>()
         var page = 1
         while (true) {
-            val url = "https://drive-pc.quark.cn/1/clouddrive/share/sharepage/detail".toHttpUrl().newBuilder()
-                .addQueryParameter("pwd_id", pwdId)
-                .addQueryParameter("stoken", stoken)
-                .addQueryParameter("pdir_fid", pdirFid)
-                .addQueryParameter("force", "0")
-                .addQueryParameter("_page", page.toString())
-                .addQueryParameter("_size", "100")
-                .addQueryParameter("_fetch_total", "1")
-                .addQueryParameter("_sort", "file_type:asc,file_name:asc")
-                .addQueryParameter("ver", "2")
-                .build()
-            val r = getJson(url.toString(), cookie()) ?: return out
+            val url = pan.api + "/1/clouddrive/share/sharepage/detail?pwd_id=" + java.net.URLEncoder.encode(pwdId, "UTF-8") +
+                "&stoken=" + java.net.URLEncoder.encode(stoken, "UTF-8") +
+                "&pdir_fid=" + java.net.URLEncoder.encode(pdirFid, "UTF-8") +
+                "&force=0&_page=" + page + "&_size=100&_fetch_total=1&_sort=file_type:asc,file_name:asc&ver=2"
+            val r = getJson(url, cookie()) ?: return out
             val data = r.optJSONObject("data") ?: return out
             val items = data.optJSONArray("list") ?: JSONArray()
             val total = data.optJSONObject("metadata")?.optInt("_total") ?: items.length()
@@ -1141,14 +1236,14 @@ class MainActivity : Activity() {
         while (i < items.size) {
             val batch = items.subList(i, minOf(i + 50, items.size))
             var got = false
-            for (q in listOf("entry=ft", "uc_param_str=", "uc_param_str=&fr=android")) {
+            for (qv in listOf("entry=ft&" + q(), q(), "pr=" + pan.pr + "&fr=android&uc_param_str=" + pan.extraQuery)) {
                 try {
                     val body = JSONObject()
                         .put("fids", JSONArray(batch.map { it.fid }))
                         .put("fids_token", JSONArray(batch.map { it.token }))
                         .put("pwd_id", pwdId)
                         .put("stoken", stoken)
-                    val r = postJson("https://drive-pc.quark.cn/1/clouddrive/file/download?" + q, body, c, emptyMap())
+                    val r = postJson(pan.api + "/1/clouddrive/file/download?" + qv, body, c, emptyMap())
                     val list = r?.optJSONArray("data") ?: continue
                     val map = HashMap<String, String>()
                     for (j in 0 until list.length()) {
@@ -1183,17 +1278,17 @@ class MainActivity : Activity() {
             .put("stoken", stoken)
             .put("pdir_fid", "0")
             .put("scene", "link")
-        val params = "pr=ucpro&fr=pc&uc_param_str=&app=clouddrive&__dt=" +
+        val params = q() + "&app=clouddrive&__dt=" +
                 (System.currentTimeMillis() % 240000 + 60000) + "&__t=" + (System.currentTimeMillis() / 1000)
-        val r = postJson("https://drive-pc.quark.cn/1/clouddrive/share/sharepage/save?" + params, body, c,
-            mapOf("Origin" to "https://pan.quark.cn", "Referer" to "https://pan.quark.cn/s/" + pwdId))
+        val r = postJson(pan.api + "/1/clouddrive/share/sharepage/save?" + params, body, c,
+            originHeaders(pwdId))
         val data = r?.optJSONObject("data") ?: return
         val taskId = data.optString("task_id")
         if (!data.optBoolean("task_sync") && taskId.isNotEmpty()) {
             var retry = 0
             while (true) {
                 Thread.sleep(1000)
-                val t = getJson("https://drive-pc.quark.cn/1/clouddrive/task?pr=ucpro&fr=pc&uc_param_str=&task_id=" +
+                val t = getJson(pan.api + "/1/clouddrive/task?" + q() + "&task_id=" +
                         enc(taskId) + "&retry_index=" + retry, c) ?: break
                 val st = t.optJSONObject("data")?.optInt("status") ?: -1
                 if (st == 2 || st == 3) break
@@ -1245,17 +1340,10 @@ class MainActivity : Activity() {
     }
 
     private fun driveList(c: String, pdirFid: String, page: Int = 1): List<JSONObject> {
-        val url = "https://drive-pc.quark.cn/1/clouddrive/file/sort".toHttpUrl().newBuilder()
-            .addQueryParameter("pr", "ucpro")
-            .addQueryParameter("fr", "pc")
-            .addQueryParameter("uc_param_str", "")
-            .addQueryParameter("pdir_fid", pdirFid)
-            .addQueryParameter("_page", page.toString())
-            .addQueryParameter("_size", "100")
-            .addQueryParameter("_fetch_total", "1")
-            .addQueryParameter("_sort", "file_type:asc,file_name:asc")
-            .build()
-        val r = getJson(url.toString(), c) ?: return emptyList()
+        val url = pan.api + "/1/clouddrive/file/sort?" + q() +
+                "&pdir_fid=" + java.net.URLEncoder.encode(pdirFid, "UTF-8") +
+                "&_page=" + page + "&_size=100&_fetch_total=1&_sort=file_type:asc,file_name:asc"
+        val r = getJson(url, c) ?: return emptyList()
         val list = r.optJSONObject("data")?.optJSONArray("list") ?: JSONArray()
         val out = mutableListOf<JSONObject>()
         for (i in 0 until list.length()) list.optJSONObject(i)?.let { out.add(it) }
@@ -1287,7 +1375,7 @@ class MainActivity : Activity() {
         var i = 0
         while (i < fids.size) {
             val batch = fids.subList(i, minOf(i + 50, fids.size))
-            val r = postJson("https://drive-pc.quark.cn/1/clouddrive/file/download?pr=ucpro&fr=pc",
+            val r = postJson(pan.api + "/1/clouddrive/file/download?" + q(),
                 JSONObject().put("fids", JSONArray(batch)), c, emptyMap())
             if (r?.optInt("code") == 23018) {
                 appendStatus("账号触发风控(23018)，请稍后重试")
@@ -1367,8 +1455,8 @@ class MainActivity : Activity() {
 
     private fun buildGet(url: String, c: String, range: String? = null): Request {
         val b = Request.Builder().url(url)
-            .header("User-Agent", UA)
-            .header("Referer", "https://pan.quark.cn/")
+            .header("User-Agent", pan.ua)
+            .header("Referer", pan.web + "/")
             .header("Cookie", c)
         if (range != null) b.header("Range", range)
         return b.get().build()
@@ -1544,7 +1632,7 @@ class MainActivity : Activity() {
 
     private fun deleteFiles(c: String, fids: Collection<String>) {
         try {
-            postJson("https://drive-pc.quark.cn/1/clouddrive/file/delete?pr=ucpro&fr=pc",
+            postJson(pan.api + "/1/clouddrive/file/delete?" + q(),
                 JSONObject().put("action_type", 2).put("filelist", JSONArray(fids.toList())).put("exclude_fids", JSONArray()),
                 c, emptyMap())
         } catch (e: Exception) {
@@ -1607,9 +1695,9 @@ class MainActivity : Activity() {
                     return@execute
                 }
                 val realPwd = if (passcode.isEmpty()) pwdEdit.text.toString().trim() else passcode
-                val r = postJson("https://drive-pc.quark.cn/1/clouddrive/share/sharepage/token",
+                val r = postJson(pan.api + "/1/clouddrive/share/sharepage/token",
                     JSONObject().put("pwd_id", pwdId).put("passcode", realPwd), c,
-                    mapOf("Origin" to "https://pan.quark.cn", "Referer" to "https://pan.quark.cn/s/" + pwdId))
+                    originHeaders(pwdId))
                 if (r == null || r.optInt("status") != 200 || !r.has("data")) {
                     appendStatus("解析失败: " + (r?.optString("message") ?: "无响应"))
                     return@execute
@@ -1729,9 +1817,9 @@ class MainActivity : Activity() {
         refreshPuus(c)
         val (pwdId, passcode, startFid) = parseUrl(url) ?: return
         val realPwd = if (passcode.isEmpty()) pwdEdit.text.toString().trim() else passcode
-        val r = postJson("https://drive-pc.quark.cn/1/clouddrive/share/sharepage/token",
+        val r = postJson(pan.api + "/1/clouddrive/share/sharepage/token",
             JSONObject().put("pwd_id", pwdId).put("passcode", realPwd), c,
-            mapOf("Origin" to "https://pan.quark.cn", "Referer" to "https://pan.quark.cn/s/" + pwdId))
+            originHeaders(pwdId))
         if (r == null || r.optInt("status") != 200 || !r.has("data")) {
             appendStatus("解析失败: " + (r?.optString("message") ?: "无响应"))
             return
@@ -1867,9 +1955,9 @@ class MainActivity : Activity() {
                     return@execute
                 }
                 val realPwd = if (passcode.isEmpty()) pwdEdit.text.toString().trim() else passcode
-                val r = postJson("https://drive-pc.quark.cn/1/clouddrive/share/sharepage/token",
+                val r = postJson(pan.api + "/1/clouddrive/share/sharepage/token",
                     JSONObject().put("pwd_id", pwdId).put("passcode", realPwd), c,
-                    mapOf("Origin" to "https://pan.quark.cn", "Referer" to "https://pan.quark.cn/s/" + pwdId))
+                    originHeaders(pwdId))
                 if (r == null || r.optInt("status") != 200 || !r.has("data")) {
                     appendStatus("解析失败: " + (r?.optString("message") ?: "无响应"))
                     return@execute
@@ -1935,13 +2023,85 @@ class MainActivity : Activity() {
         }
     }
 
+    // ---------- 多网盘 ----------
+
+    private fun q(): String = "pr=" + pan.pr + "&fr=pc&uc_param_str=" + pan.extraQuery
+
+    private fun originHeaders(pwdId: String? = null): Map<String, String> =
+        mapOf("Origin" to pan.web, "Referer" to (if (pwdId != null) pan.web + "/s/" + pwdId else pan.web + "/"))
+
+    private fun csrfHeaders(c: String?): Map<String, String> {
+        if (!pan.csrf || c.isNullOrEmpty()) return emptyMap()
+        for (part in c.split("; ")) {
+            if (part.startsWith("ctoken=")) return mapOf("x-csrf-token" to part.substringAfter("="))
+        }
+        return emptyMap()
+    }
+
+    private fun styleChip(b: Button, selected: Boolean) {
+        val bg = GradientDrawable()
+        bg.cornerRadius = dp(16).toFloat()
+        if (selected) {
+            bg.setColor(Color.parseColor("#1677FF"))
+            b.setTextColor(Color.WHITE)
+        } else {
+            bg.setColor(Color.parseColor("#F2F3F5"))
+            b.setTextColor(Color.parseColor("#4E5969"))
+        }
+        b.background = bg
+        b.stateListAnimator = null
+        b.minHeight = 0
+        b.minimumHeight = 0
+        b.textSize = 12f
+        b.isAllCaps = false
+        b.setPadding(dp(14), dp(6), dp(14), dp(6))
+    }
+
+    private fun updatePanChips() {
+        styleChip(panQuarkChip, pan === panQuark)
+        styleChip(panUcChip, pan === panUc)
+    }
+
+    private fun switchPan(target: PanCfg) {
+        if (target === pan) return
+        pan = target
+        prefs.edit().putString("provider", pan.name).apply()
+        savePdirFid = prefs.getString(pan.saveFidKey, "0") ?: "0"
+        savePdirPath = prefs.getString(pan.savePathKey, "") ?: ""
+        pickSaveMode = false
+        driveFid = "0"
+        drivePath = ""
+        driveStack.clear()
+        selectionMode = false
+        selectedFids.clear()
+        ui.post {
+            selectionBar.visibility = View.GONE
+            pickBar.visibility = View.GONE
+            updatePanChips()
+        }
+        checkSavedSession()
+        appendStatus("已切换到 " + pan.name + " 网盘")
+    }
+
+    private fun detectPan(url: String) {
+        val host = Regex("^https?://([^/]+)").find(url)?.groupValues?.get(1)?.lowercase() ?: return
+        when {
+            host.endsWith("uc.cn") && pan !== panUc -> switchPan(panUc)
+            host.endsWith("quark.cn") && pan !== panQuark -> switchPan(panQuark)
+        }
+    }
+
     // ---------- HTTP ----------
 
-    private fun cookie(): String = prefs.getString("cookie", "") ?: ""
+    private fun cookie(): String = prefs.getString(pan.cookieKey, "") ?: ""
 
     private fun get(url: String, cl: OkHttpClient, c: String? = null): String? {
-        val b = Request.Builder().url(url).header("User-Agent", UA)
-        if (c != null) b.header("Cookie", c)
+        val b = Request.Builder().url(url).header("User-Agent", pan.ua)
+            .header("Referer", pan.web + "/").header("Origin", pan.web)
+        if (c != null) {
+            b.header("Cookie", c)
+            for ((k, v) in csrfHeaders(c)) b.header(k, v)
+        }
         cl.newCall(b.get().build()).execute().use { resp ->
             return resp.body?.string()
         }
@@ -1958,10 +2118,13 @@ class MainActivity : Activity() {
 
     private fun postJson(url: String, body: JSONObject, c: String?, extra: Map<String, String>): JSONObject? {
         val b = Request.Builder().url(url)
-            .header("User-Agent", UA)
+            .header("User-Agent", pan.ua)
             .header("Content-Type", "application/json")
+            .header("Referer", pan.web + "/")
+            .header("Origin", pan.web)
         if (c != null && c.isNotEmpty()) b.header("Cookie", c)
         for ((k, v) in extra) b.header(k, v)
+        for ((k, v) in csrfHeaders(c)) b.header(k, v)
         b.post(body.toString().toRequestBody("application/json".toMediaType()))
         client.newCall(b.build()).execute().use { resp ->
             val text = resp.body?.string() ?: return null
@@ -1974,8 +2137,9 @@ class MainActivity : Activity() {
     }
 
     private fun parseUrl(url: String): Triple<String, String, String>? {
-        val m = Regex("pan\\.quark\\.cn/s/([0-9a-zA-Z]+)").find(url) ?: return null
-        val pwdId = m.groupValues[1]
+        detectPan(url)
+        val m = Regex("([0-9a-zA-Z.-]+\\.(?:quark|uc)\\.cn)/s/([0-9a-zA-Z_-]+)").find(url) ?: return null
+        val pwdId = m.groupValues[2]
         val pm = Regex("[?&]pwd=([0-9a-zA-Z]+)").find(url)
         val passcode = pm?.groupValues?.get(1) ?: ""
         val fm = Regex("#/list/share/([0-9a-zA-Z]+)").find(url)
