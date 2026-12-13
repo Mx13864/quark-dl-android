@@ -1059,14 +1059,22 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun loginWebClient(): WebViewClient = object : WebViewClient() {
+        override fun shouldOverrideUrlLoading(view: WebView, request: android.webkit.WebResourceRequest): Boolean {
+            val u = request.url.toString()
+            return !(u.startsWith("http://") || u.startsWith("https://"))
+        }
+    }
+
     private fun ucWebLogin() {
         val web = WebView(this)
         web.settings.javaScriptEnabled = true
         web.settings.domStorageEnabled = true
         web.settings.loadWithOverviewMode = true
         web.settings.useWideViewPort = true
+        web.settings.userAgentString = xlUa
         web.minimumHeight = dp(480)
-        web.webViewClient = WebViewClient()
+        web.webViewClient = loginWebClient()
         CookieManager.getInstance().setAcceptCookie(true)
         web.loadUrl(pan.web + "/")
         val dlg = AlertDialog.Builder(this)
@@ -2687,8 +2695,9 @@ class MainActivity : Activity() {
         web.settings.domStorageEnabled = true
         web.settings.loadWithOverviewMode = true
         web.settings.useWideViewPort = true
+        web.settings.userAgentString = xlUa
         web.minimumHeight = dp(480)
-        web.webViewClient = WebViewClient()
+        web.webViewClient = loginWebClient()
         web.loadUrl("https://pan.xunlei.com/")
         val dlg = AlertDialog.Builder(this)
             .setTitle("登录迅雷云盘")
