@@ -2573,6 +2573,16 @@ class MainActivity : Activity() {
         return sb.toString()
     }
 
+    private fun xlValid(): Boolean {
+        val auth = xlAuth() ?: return false
+        return try {
+            val r = xlCall("/drive/v1/files", xlQuery(auth, mapOf("parent_id" to "", "limit" to "1", "page_token" to "")))
+            r != null && (r.has("files") || !r.has("error"))
+        } catch (e: Exception) {
+            false
+        }
+    }
+
     private fun xlCall(path: String, query: String, method: String = "GET", body: JSONObject? = null, retryCaptcha: Boolean = true): JSONObject? {
         val auth = xlAuth() ?: return null
         val url = "https://api-pan.xunlei.com" + path + (if (query.isNotEmpty()) "?" + query else "")
@@ -2768,13 +2778,49 @@ class MainActivity : Activity() {
             appendStatus("登录失败：无响应")
             return false
         }
+        return xlFinishLogin(r, mobile)
+    }
+
+    private fun xlPasswordLogin(account: String, password: String): Boolean {
+        if (account.isEmpty() || password.isEmpty()) {
+            appendStatus("请输入账号和密码")
+            return false
+        }
+        val deviceId = xlDeviceId()
+        val body = xlBaseBody(deviceId, "513006")
+            .put("userName", account)
+            .put("passWord", password)
+            .put("verifyKey", "")
+            .put("verifyCode", "")
+            .put("isMd5Pwd", "0")
+        val r = xlAuthPost("/xluser.core.login/v3/login", body,
+            "android-ok-http-client/xl-acc-sdk/version-5.0.13.513006")
+        if (r == null) {
+            appendStatus("登录失败：无响应")
+            return false
+        }
+        return xlFinishLogin(r, account)
+    }
+
+    private fun xlFinishLogin(r: JSONObject, username: String): Boolean {
         val sessionId = r.optString("sessionID")
         val userId = r.optString("userID")
         if (sessionId.isEmpty()) {
-            appendStatus("登录失败: " + (r.optString("errorDesc").ifEmpty { r.optString("error_description").ifEmpty { r.optString("message").ifEmpty { "验证码错误或已失效" } } }))
+            val verifyType = r.optString("verifyType")
+            val msg = if (r.optString("error") == "review_panel" || verifyType.isNotEmpty()) {
+                "迅雷要求安全验证，请改用短信验证码登录"
+            } else {
+                r.optString("errorDesc").ifEmpty {
+                    r.optString("error_description").ifEmpty {
+                        r.optString("message").ifEmpty { "账号或密码错误" }
+                    }
+                }
+            }
+            appendStatus("登录失败: " + msg)
             return false
         }
         xlUserId = userId
+        val deviceId = xlDeviceId()
         val ts = System.currentTimeMillis().toString()
         val captchaBody = JSONObject()
             .put("action", "POST:/auth/signin/token")
@@ -2783,7 +2829,7 @@ class MainActivity : Activity() {
             .put("device_id", deviceId)
             .put("redirect_uri", "xlaccsdk01://xunlei.com/callback?state=harbor")
             .put("meta", JSONObject()
-                .put("username", xlPendingMobile)
+                .put("username", username)
                 .put("client_version", XL_APP_VERSION)
                 .put("package_name", XL_PKG)
                 .put("timestamp", ts)
@@ -2823,58 +2869,69 @@ class MainActivity : Activity() {
         val col = LinearLayout(this)
         col.orientation = LinearLayout.VERTICAL
         col.setPadding(dp(20), dp(8), dp(20), 0)
-        val phone = EditText(this)
-        phone.hint = "手机号"
-        phone.inputType = android.text.InputType.TYPE_CLASS_PHONE
-        styleInput(phone)
-        col.addView(phone)
-        val row = LinearLayout(this)
-        row.orientation = LinearLayout.HORIZONTAL
-        row.gravity = android.view.Gravity.CENTER_VERTICAL
+        val account = EditText(this)
+        account.hint = "手机号 / 邮箱 / 用户名"
+        account.inputType = android.text.InputType.TYPE_CLASS_TEXT
+        styleInput(account)
+        col.addView(account)
+        val codeRow = LinearLayout(this)
+        codeRow.orientation = LinearLayout.HORIZONTAL
+        codeRow.gravity = android.view.Gravity.CENTER_VERTICAL
         val rowLp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         rowLp.topMargin = dp(8)
-        row.layoutParams = rowLp
-        col.addView(row)
+        codeRow.layoutParams = rowLp
+        col.addView(codeRow)
         val code = EditText(this)
         code.hint = "短信验证码"
         code.inputType = android.text.InputType.TYPE_CLASS_NUMBER
         styleInput(code)
-        row.addView(code, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        codeRow.addView(code, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         val sendBtn = smallBtn("发送验证码", false) {
-            val m = phone.text.toString().trim()
+            val m = account.text.toString().trim()
             pool.execute { xlSendSms(m) }
         }
         val sendLp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         sendLp.leftMargin = dp(8)
         sendBtn.layoutParams = sendLp
-        row.addView(sendBtn)
+        codeRow.addView(sendBtn)
+        val pwd = EditText(this)
+        pwd.hint = "密码"
+        pwd.inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+        styleInput(pwd)
+        pwd.visibility = View.GONE
+        val pwdLp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        pwdLp.topMargin = dp(8)
+        pwd.layoutParams = pwdLp
+        col.addView(pwd)
+        val pwdMode = CheckBox(this)
+        pwdMode.text = "使用账号密码登录"
+        pwdMode.setTextSize(13f)
+        pwdMode.setTextColor(Color.parseColor("#4E5969"))
+        pwdMode.setPadding(0, dp(8), 0, 0)
+        col.addView(pwdMode)
+        pwdMode.setOnCheckedChangeListener { _, checked ->
+            codeRow.visibility = if (checked) View.GONE else View.VISIBLE
+            pwd.visibility = if (checked) View.VISIBLE else View.GONE
+        }
         val dlg = AlertDialog.Builder(this)
-            .setTitle("迅雷短信登录")
+            .setTitle("迅雷登录")
             .setView(col)
             .setPositiveButton("登录", null)
             .setNegativeButton("取消", null)
             .create()
         dlg.setOnShowListener {
             dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-                val m = phone.text.toString().trim()
-                val c2 = code.text.toString().trim()
+                val acc = account.text.toString().trim()
+                val codeText = code.text.toString().trim()
+                val pwdText = pwd.text.toString()
                 pool.execute {
-                    if (xlSmsLogin(m, c2)) ui.post { dlg.dismiss() }
+                    val ok = if (pwdMode.isChecked) xlPasswordLogin(acc, pwdText) else xlSmsLogin(acc, codeText)
+                    if (ok) ui.post { dlg.dismiss() }
                 }
             }
         }
         dlg.show()
-        appendStatus("输入手机号获取验证码，勾选短信验证完成登录")
-    }
-
-    private fun xlValid(): Boolean {
-        val auth = xlAuth() ?: return false
-        return try {
-            val r = xlCall("/drive/v1/files", xlQuery(auth, mapOf("parent_id" to "", "limit" to "1", "page_token" to "")))
-            r != null && (r.has("files") || !r.has("error"))
-        } catch (e: Exception) {
-            false
-        }
+        appendStatus("支持短信验证码登录或账号密码登录")
     }
 
     private fun xlParseShareId(url: String): String? =
