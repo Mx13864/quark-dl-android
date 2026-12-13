@@ -9,7 +9,6 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.text.method.ScrollingMovementMethod
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -49,13 +48,16 @@ class MainActivity : Activity() {
     private lateinit var pwdEdit: EditText
     private lateinit var qrImage: ImageView
     private lateinit var statusText: TextView
-    private lateinit var filesText: TextView
+    private lateinit var filesBox: LinearLayout
     private lateinit var scrollRoot: ScrollView
     private lateinit var keepSaved: CheckBox
     private var openQrUrl: String = ""
 
     private var shareTree: MutableList<Pair<String, String>> = mutableListOf() // name to path
     private var driveFiles: MutableList<Array<Any>> = mutableListOf() // [fid, path, size]
+    private var driveFid = "0"
+    private var drivePath = ""
+    private val driveStack = ArrayDeque<Pair<String, String>>()
     private var working = false
 
     private val client = OkHttpClient.Builder()
@@ -126,6 +128,19 @@ class MainActivity : Activity() {
             doLogout()
         })
 
+        val row3 = LinearLayout(this)
+        row3.orientation = LinearLayout.HORIZONTAL
+        col.addView(row3)
+        row3.addView(btn("我的网盘", LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)) {
+            driveFid = "0"
+            drivePath = ""
+            driveStack.clear()
+            doDriveList()
+        })
+        row3.addView(btn("返回上级", LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)) {
+            goDriveUp()
+        })
+
         keepSaved = CheckBox(this)
         keepSaved.text = "下载后保留网盘转存副本"
         col.addView(keepSaved)
@@ -146,12 +161,9 @@ class MainActivity : Activity() {
         statusText.setPadding(8, 8, 8, 8)
         col.addView(statusText)
 
-        filesText = TextView(this)
-        filesText.setTextSize(12f)
-        filesText.typeface = android.graphics.Typeface.MONOSPACE
-        filesText.setPadding(8, 8, 8, 8)
-        filesText.movementMethod = ScrollingMovementMethod.getInstance()
-        col.addView(filesText)
+        filesBox = LinearLayout(this)
+        filesBox.orientation = LinearLayout.VERTICAL
+        col.addView(filesBox)
 
         setContentView(root)
     }
@@ -177,6 +189,86 @@ class MainActivity : Activity() {
             statusText.append(msg + "\n")
             scrollRoot.post { scrollRoot.fullScroll(View.FOCUS_DOWN) }
         }
+    }
+
+    private fun renderRows(rows: List<Pair<String, (() -> Unit)?>>) {
+        ui.post {
+            filesBox.removeAllViews()
+            for ((text, action) in rows) {
+                val t = TextView(this)
+                t.text = text
+                t.setTextSize(12f)
+                t.typeface = android.graphics.Typeface.MONOSPACE
+                t.setPadding(8, 10, 8, 10)
+                if (action != null) {
+                    t.setTextColor(Color.parseColor("#1565C0"))
+                    t.setOnClickListener { action() }
+                }
+                filesBox.addView(t)
+            }
+        }
+    }
+
+    private fun doDriveList() {
+        if (cookie().isEmpty()) {
+            appendStatus("请先登录后再查看网盘")
+            return
+        }
+        if (working) return
+        working = true
+        pool.execute {
+            try {
+                val items = driveList(cookie(), driveFid)
+                val rows = mutableListOf<Pair<String, (() -> Unit)?>>()
+                rows.add(Pair("== 我的网盘" + drivePath + " ==", null))
+                if (items.isEmpty()) rows.add(Pair("(空目录)", null))
+                for (it in items) {
+                    val isDir = it.optBoolean("dir")
+                    val name = it.optString("file_name")
+                    val fid = it.optString("fid")
+                    if (isDir) {
+                        rows.add(Pair("[目录] " + name, { enterDriveDir(fid, name) }))
+                    } else {
+                        rows.add(Pair("        " + name + "  (" + fmtSize(it.optLong("size")) + ")", null))
+                    }
+                }
+                renderRows(rows)
+            } catch (e: Exception) {
+                appendStatus("读取网盘失败: " + e.message)
+            } finally {
+                working = false
+            }
+        }
+    }
+
+    private fun enterDriveDir(fid: String, name: String) {
+        driveStack.addLast(Pair(driveFid, drivePath))
+        driveFid = fid
+        drivePath = drivePath + "/" + name
+        doDriveList()
+    }
+
+    private fun goDriveUp() {
+        if (driveStack.isEmpty()) {
+            appendStatus("已在网盘根目录")
+            return
+        }
+        val (fid, path) = driveStack.removeLast()
+        driveFid = fid
+        drivePath = path
+        doDriveList()
+    }
+
+    private fun fmtSize(n: Long): String {
+        if (n < 1024) return n.toString() + " B"
+        val units = listOf("KB", "MB", "GB", "TB")
+        var v = n / 1024.0
+        var i = 0
+        while (v >= 1024 && i < units.size - 1) {
+            v /= 1024
+            i += 1
+        }
+        return String.format(java.util.Locale.US, "%.1f %s", v, units[i])
     }
 
     private fun cookie(): String = prefs.getString("cookie", "") ?: ""
@@ -351,7 +443,9 @@ class MainActivity : Activity() {
                 for ((fid, _, _, isDir, path) in tree) {
                     shareTree.add(Pair(if (isDir) "[D] " + path else "    " + path, fid))
                 }
-                ui.post { filesText.text = shareTree.joinToString("\n") { it.first } }
+                ui.post {
+                    renderRows(shareTree.map { Pair(it.first, null) })
+                }
                 appendStatus("解析完成: " + title + " 共 " + tree.size + " 项")
             } catch (e: Exception) {
                 appendStatus("解析失败: " + e.message)
