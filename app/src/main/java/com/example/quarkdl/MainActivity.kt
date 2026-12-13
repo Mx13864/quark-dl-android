@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
@@ -53,7 +54,6 @@ class MainActivity : Activity() {
     private lateinit var keepSaved: CheckBox
     private var openQrUrl: String = ""
 
-    private var shareTree: MutableList<Pair<String, String>> = mutableListOf() // name to path
     private var driveFiles: MutableList<Array<Any>> = mutableListOf() // [fid, path, size]
     private var driveFid = "0"
     private var drivePath = ""
@@ -77,45 +77,125 @@ class MainActivity : Activity() {
         checkSavedSession()
     }
 
+    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+
+    private fun card(parent: LinearLayout): LinearLayout {
+        val c = LinearLayout(this)
+        c.orientation = LinearLayout.VERTICAL
+        val bg = GradientDrawable()
+        bg.cornerRadius = dp(16).toFloat()
+        bg.setColor(Color.WHITE)
+        c.background = bg
+        c.elevation = dp(1).toFloat()
+        c.setPadding(dp(14), dp(14), dp(14), dp(14))
+        val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        lp.topMargin = dp(12)
+        c.layoutParams = lp
+        parent.addView(c)
+        return c
+    }
+
+    private fun sectionLabel(text: String): TextView {
+        val t = TextView(this)
+        t.text = text
+        t.setTextSize(12f)
+        t.setTextColor(Color.parseColor("#94A3B8"))
+        t.setTypeface(null, android.graphics.Typeface.BOLD)
+        return t
+    }
+
+    private fun row(parent: LinearLayout): LinearLayout {
+        val r = LinearLayout(this)
+        r.orientation = LinearLayout.HORIZONTAL
+        val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        lp.topMargin = dp(8)
+        r.layoutParams = lp
+        parent.addView(r)
+        return r
+    }
+
+    private fun rowBtn(parent: LinearLayout, label: String, filled: Boolean,
+                       color: String = "#2563EB", onClick: () -> Unit) {
+        val b = Button(this)
+        b.text = label
+        b.isAllCaps = false
+        b.textSize = 13f
+        val bg = GradientDrawable()
+        bg.cornerRadius = dp(10).toFloat()
+        if (filled) {
+            bg.setColor(Color.parseColor(color))
+            b.setTextColor(Color.WHITE)
+        } else {
+            bg.setColor(Color.WHITE)
+            bg.setStroke(dp(1), Color.parseColor("#CBD5E1"))
+            b.setTextColor(Color.parseColor("#334155"))
+        }
+        b.background = bg
+        b.setPadding(dp(4), dp(8), dp(4), dp(8))
+        b.minHeight = 0
+        b.minimumHeight = 0
+        b.stateListAnimator = null
+        val lp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        lp.setMargins(dp(4), 0, dp(4), 0)
+        b.layoutParams = lp
+        b.setOnClickListener { onClick() }
+        parent.addView(b)
+    }
+
+    private fun styleInput(e: EditText) {
+        val bg = GradientDrawable()
+        bg.cornerRadius = dp(10).toFloat()
+        bg.setColor(Color.parseColor("#F8FAFC"))
+        bg.setStroke(dp(1), Color.parseColor("#E2E8F0"))
+        e.background = bg
+        e.setPadding(dp(12), dp(10), dp(12), dp(10))
+        e.setTextSize(14f)
+    }
+
     private fun buildUi() {
         val root = ScrollView(this)
         root.fitsSystemWindows = true
+        root.setBackgroundColor(Color.parseColor("#F1F5F9"))
         scrollRoot = root
         val col = LinearLayout(this)
         col.orientation = LinearLayout.VERTICAL
-        col.setPadding(24, 24, 24, 24)
+        col.setPadding(dp(16), dp(18), dp(16), dp(24))
         root.addView(col)
 
-        col.addView(tv("夸克网盘分享下载", 22f))
-        col.addView(tv("支持扫码登录 · 会话自动保存", 13f))
+        val title = TextView(this)
+        title.text = "夸克网盘下载"
+        title.setTextSize(24f)
+        title.setTextColor(Color.parseColor("#0F172A"))
+        title.setTypeface(null, android.graphics.Typeface.BOLD)
+        col.addView(title)
+        val sub = TextView(this)
+        sub.text = "扫码登录 · 分享解析 · 网盘浏览"
+        sub.setTextSize(12f)
+        sub.setTextColor(Color.parseColor("#64748B"))
+        sub.setPadding(0, dp(2), 0, 0)
+        col.addView(sub)
 
+        val inputCard = card(col)
         urlEdit = EditText(this)
         urlEdit.hint = "分享链接 https://pan.quark.cn/s/xxx"
-        urlEdit.setTextSize(15f)
-        col.addView(urlEdit)
-
+        styleInput(urlEdit)
+        inputCard.addView(urlEdit)
         pwdEdit = EditText(this)
         pwdEdit.hint = "提取码（链接带 ?pwd= 时可留空）"
-        pwdEdit.setTextSize(15f)
-        col.addView(pwdEdit)
+        styleInput(pwdEdit)
+        val pwdLp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        pwdLp.topMargin = dp(8)
+        pwdEdit.layoutParams = pwdLp
+        inputCard.addView(pwdEdit)
 
-        val row1 = LinearLayout(this)
-        row1.orientation = LinearLayout.HORIZONTAL
-        col.addView(row1)
-        row1.addView(btn("登录", LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)) {
-            doLogin()
-        })
-        row1.addView(btn("解析", LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)) {
-            doParse()
-        })
-        row1.addView(btn("下载全部", LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)) {
-            doDownload()
-        })
+        val actionCard = card(col)
+        val row1 = row(actionCard)
+        rowBtn(row1, "登录", true, "#2563EB") { doLogin() }
+        rowBtn(row1, "解析", false) { doParse() }
+        rowBtn(row1, "下载全部", true, "#16A34A") { doDownload() }
 
-        val row2 = LinearLayout(this)
-        row2.orientation = LinearLayout.HORIZONTAL
-        col.addView(row2)
-        row2.addView(btn("用夸克App确认登录", LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)) {
+        val row2 = row(actionCard)
+        rowBtn(row2, "用夸克App确认登录", true, "#4F46E5") {
             if (openQrUrl.isNotEmpty()) {
                 try {
                     startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(openQrUrl)))
@@ -123,65 +203,57 @@ class MainActivity : Activity() {
                     appendStatus("无法打开夸克: " + e.message)
                 }
             }
-        })
-        row2.addView(btn("退出登录", LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)) {
-            doLogout()
-        })
+        }
+        rowBtn(row2, "退出登录", false) { doLogout() }
 
-        val row3 = LinearLayout(this)
-        row3.orientation = LinearLayout.HORIZONTAL
-        col.addView(row3)
-        row3.addView(btn("我的网盘", LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)) {
+        val row3 = row(actionCard)
+        rowBtn(row3, "我的网盘", true, "#0D9488") {
             driveFid = "0"
             drivePath = ""
             driveStack.clear()
             doDriveList()
-        })
-        row3.addView(btn("返回上级", LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)) {
-            goDriveUp()
-        })
+        }
+        rowBtn(row3, "返回上级", false) { goDriveUp() }
+        rowBtn(row3, "设置目录", false) { pickDir() }
 
         keepSaved = CheckBox(this)
         keepSaved.text = "下载后保留网盘转存副本"
-        col.addView(keepSaved)
+        keepSaved.setTextColor(Color.parseColor("#334155"))
+        keepSaved.setTextSize(13f)
+        keepSaved.setPadding(0, dp(6), 0, 0)
+        actionCard.addView(keepSaved)
 
         qrImage = ImageView(this)
         qrImage.visibility = View.GONE
         qrImage.scaleType = ImageView.ScaleType.FIT_CENTER
-        val qrLp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
-            (420 * resources.displayMetrics.density).toInt())
-        qrLp.gravity = Gravity.CENTER_HORIZONTAL
+        val qrBg = GradientDrawable()
+        qrBg.cornerRadius = dp(16).toFloat()
+        qrBg.setColor(Color.WHITE)
+        qrImage.background = qrBg
+        qrImage.setPadding(dp(12), dp(12), dp(12), dp(12))
+        val qrLp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(380))
+        qrLp.topMargin = dp(12)
         qrImage.layoutParams = qrLp
         col.addView(qrImage)
 
-        col.addView(tv("状态", 14f))
+        val statusCard = card(col)
+        statusCard.addView(sectionLabel("状态日志"))
         statusText = TextView(this)
         statusText.setTextSize(12f)
-        statusText.isVerticalScrollBarEnabled = true
-        statusText.setPadding(8, 8, 8, 8)
-        col.addView(statusText)
+        statusText.setTextColor(Color.parseColor("#475569"))
+        statusText.setPadding(0, dp(4), 0, 0)
+        statusCard.addView(statusText)
 
+        val filesCard = card(col)
+        filesCard.addView(sectionLabel("文件列表"))
         filesBox = LinearLayout(this)
         filesBox.orientation = LinearLayout.VERTICAL
-        col.addView(filesBox)
+        val flLp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        flLp.topMargin = dp(4)
+        filesBox.layoutParams = flLp
+        filesCard.addView(filesBox)
 
         setContentView(root)
-    }
-
-    private fun tv(text: String, size: Float): TextView {
-        val t = TextView(this)
-        t.text = text
-        t.setTextSize(size)
-        t.setPadding(4, 10, 4, 4)
-        return t
-    }
-
-    private fun btn(label: String, lp: ViewGroup.LayoutParams, onClick: () -> Unit): Button {
-        val b = Button(this)
-        b.text = label
-        b.layoutParams = lp
-        b.setOnClickListener { onClick() }
-        return b
     }
 
     private fun appendStatus(msg: String) {
@@ -197,12 +269,14 @@ class MainActivity : Activity() {
             for ((text, action) in rows) {
                 val t = TextView(this)
                 t.text = text
-                t.setTextSize(12f)
+                t.setTextSize(12.5f)
                 t.typeface = android.graphics.Typeface.MONOSPACE
-                t.setPadding(8, 10, 8, 10)
+                t.setPadding(dp(6), dp(9), dp(6), dp(9))
                 if (action != null) {
-                    t.setTextColor(Color.parseColor("#1565C0"))
+                    t.setTextColor(Color.parseColor("#2563EB"))
                     t.setOnClickListener { action() }
+                } else {
+                    t.setTextColor(Color.parseColor("#334155"))
                 }
                 filesBox.addView(t)
             }
@@ -229,7 +303,10 @@ class MainActivity : Activity() {
                     if (isDir) {
                         rows.add(Pair("[目录] " + name, { enterDriveDir(fid, name) }))
                     } else {
-                        rows.add(Pair("        " + name + "  (" + fmtSize(it.optLong("size")) + ")", null))
+                        val size = it.optLong("size")
+                        rows.add(Pair(
+                            "\u2193 " + name + "  (" + fmtSize(size) + ")",
+                            { downloadDriveFile(fid, name, size) }))
                     }
                 }
                 renderRows(rows)
@@ -439,14 +516,13 @@ class MainActivity : Activity() {
                 val stoken = (r.optJSONObject("data") ?: return@execute).optString("stoken")
                 val title = (r.optJSONObject("data") ?: return@execute).optString("title")
                 val tree = walkShare(pwdId, stoken, startFid, "")
-                shareTree.clear()
-                for ((fid, _, _, isDir, path) in tree) {
-                    shareTree.add(Pair(if (isDir) "[D] " + path else "    " + path, fid))
-                }
                 ui.post {
-                    renderRows(shareTree.map { Pair(it.first, null) })
+                    renderRows(tree.map { e ->
+                        Pair((if (e.isDir) "[D] " else "    ") + e.path,
+                            if (e.isDir) null else ({ downloadShareFile(e.fid) }))
+                    })
                 }
-                appendStatus("解析完成: " + title + " 共 " + tree.size + " 项")
+                appendStatus("解析完成: " + title + " 共 " + tree.size + " 项，点击单个文件可直接下载")
             } catch (e: Exception) {
                 appendStatus("解析失败: " + e.message)
             } finally {
@@ -537,7 +613,120 @@ class MainActivity : Activity() {
             } catch (_: Exception) {
             }
             prefs.edit().putString("dir_uri", data.dataString).apply()
-            appendStatus("下载目录已设置，再次点击「下载全部」开始")
+            appendStatus("下载目录已设置，下载的文件将保存到此目录")
+        }
+    }
+
+    private fun requireDownloadDir(): String? {
+        val dirUri = prefs.getString("dir_uri", "") ?: ""
+        if (dirUri.isEmpty()) {
+            appendStatus("请先点「设置目录」选择保存位置")
+            pickDir()
+            return null
+        }
+        return dirUri
+    }
+
+    private fun downloadDriveFile(fid: String, name: String, size: Long) {
+        if (cookie().isEmpty()) {
+            appendStatus("请先登录")
+            return
+        }
+        val dirUri = requireDownloadDir() ?: return
+        if (working) return
+        working = true
+        pool.execute {
+            try {
+                val c = cookie()
+                val urls = downloadUrls(c, listOf(fid))
+                val u = urls[fid]
+                if (u == null) {
+                    appendStatus("获取直链失败: " + name)
+                    return@execute
+                }
+                val rootDoc = DocumentFile.fromTreeUri(this, Uri.parse(dirUri))
+                if (rootDoc == null || !rootDoc.canWrite()) {
+                    appendStatus("下载目录不可用，请重新设置")
+                    return@execute
+                }
+                appendStatus("开始下载: " + name)
+                if (downloadOne(c, u, rootDoc, name, size)) appendStatus("完成: " + name)
+                else appendStatus("失败: " + name)
+            } catch (e: Exception) {
+                appendStatus("下载失败: " + e.message)
+            } finally {
+                working = false
+            }
+        }
+    }
+
+    private fun downloadShareFile(fid: String) {
+        val shareUrl = urlEdit.text.toString().trim()
+        if (shareUrl.isEmpty()) {
+            appendStatus("请先粘贴分享链接")
+            return
+        }
+        if (cookie().isEmpty()) {
+            appendStatus("请先登录")
+            return
+        }
+        val dirUri = requireDownloadDir() ?: return
+        if (working) return
+        working = true
+        pool.execute {
+            try {
+                val c = cookie()
+                val (pwdId, passcode, startFid) = parseUrl(shareUrl) ?: run {
+                    appendStatus("分享链接格式不正确")
+                    return@execute
+                }
+                val realPwd = if (passcode.isEmpty()) pwdEdit.text.toString().trim() else passcode
+                val r = postJson("https://drive-pc.quark.cn/1/clouddrive/share/sharepage/token",
+                    JSONObject().put("pwd_id", pwdId).put("passcode", realPwd), c,
+                    mapOf("Origin" to "https://pan.quark.cn", "Referer" to "https://pan.quark.cn/s/" + pwdId))
+                if (r == null || r.optInt("status") != 200 || !r.has("data")) {
+                    appendStatus("解析失败: " + (r?.optString("message") ?: "无响应"))
+                    return@execute
+                }
+                val stoken = (r.optJSONObject("data") ?: run {
+                    appendStatus("解析失败")
+                    return@execute
+                }).optString("stoken")
+                val tree = walkShare(pwdId, stoken, startFid, "")
+                val entry = tree.firstOrNull { it.fid == fid } ?: run {
+                    appendStatus("分享内容已变化，请重新解析")
+                    return@execute
+                }
+                appendStatus("转存: " + entry.path)
+                val before = driveList(c, "0")
+                saveEntries(c, pwdId, stoken, listOf(entry))
+                val (mapping, created) = resolveSaved(c, listOf(entry), before)
+                val newFid = mapping[fid] ?: run {
+                    appendStatus("转存失败")
+                    return@execute
+                }
+                val urls = downloadUrls(c, listOf(newFid))
+                val u = urls[newFid]
+                if (u == null) {
+                    if (!keepSaved.isChecked) deleteFiles(c, created)
+                    appendStatus("获取直链失败")
+                    return@execute
+                }
+                val rootDoc = DocumentFile.fromTreeUri(this, Uri.parse(dirUri))
+                if (rootDoc == null || !rootDoc.canWrite()) {
+                    appendStatus("下载目录不可用，请重新设置")
+                    if (!keepSaved.isChecked) deleteFiles(c, created)
+                    return@execute
+                }
+                appendStatus("开始下载: " + entry.name)
+                val ok = downloadOne(c, u, rootDoc, entry.name, 0)
+                if (!keepSaved.isChecked && created.isNotEmpty()) deleteFiles(c, created)
+                appendStatus(if (ok) "完成: " + entry.name else "失败: " + entry.name)
+            } catch (e: Exception) {
+                appendStatus("下载失败: " + e.message)
+            } finally {
+                working = false
+            }
         }
     }
 
