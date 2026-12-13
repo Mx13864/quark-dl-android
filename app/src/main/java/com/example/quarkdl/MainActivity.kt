@@ -60,6 +60,15 @@ class MainActivity : Activity() {
     private val driveStack = ArrayDeque<Pair<String, String>>()
     private var working = false
 
+    private class ListRow(val text: String, val fid: String? = null, val name: String? = null,
+                          val size: Long = 0, val onTap: (() -> Unit)? = null)
+    private var currentRows: List<ListRow> = emptyList()
+    private val selectedFids = mutableSetOf<String>()
+    private var selectionMode = false
+    private var listSource = ""
+    private lateinit var selectionBar: LinearLayout
+    private lateinit var selectionInfo: TextView
+
     private val client = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(120, TimeUnit.SECONDS)
@@ -237,7 +246,20 @@ class MainActivity : Activity() {
         col.addView(qrImage)
 
         val statusCard = card(col)
-        statusCard.addView(sectionLabel("状态日志"))
+        val statusHeader = LinearLayout(this)
+        statusHeader.orientation = LinearLayout.HORIZONTAL
+        statusHeader.addView(sectionLabel("状态日志"))
+        val headerSpacer = View(this)
+        headerSpacer.layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
+        statusHeader.addView(headerSpacer)
+        val clearBtn = TextView(this)
+        clearBtn.text = "清空"
+        clearBtn.setTextSize(12f)
+        clearBtn.setTextColor(Color.parseColor("#2563EB"))
+        clearBtn.setPadding(dp(12), 0, 0, 0)
+        clearBtn.setOnClickListener { statusText.text = "" }
+        statusHeader.addView(clearBtn)
+        statusCard.addView(statusHeader)
         statusText = TextView(this)
         statusText.setTextSize(12f)
         statusText.setTextColor(Color.parseColor("#475569"))
@@ -246,6 +268,20 @@ class MainActivity : Activity() {
 
         val filesCard = card(col)
         filesCard.addView(sectionLabel("文件列表"))
+        selectionBar = LinearLayout(this)
+        selectionBar.orientation = LinearLayout.HORIZONTAL
+        selectionBar.visibility = View.GONE
+        val selLp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        selLp.topMargin = dp(8)
+        selectionBar.layoutParams = selLp
+        filesCard.addView(selectionBar)
+        selectionInfo = TextView(this)
+        selectionInfo.setTextSize(12f)
+        selectionInfo.setTextColor(Color.parseColor("#334155"))
+        selectionInfo.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        selectionBar.addView(selectionInfo)
+        selectionBar.addView(smallBtn("下载所选", true, "#2563EB") { downloadSelected() })
+        selectionBar.addView(smallBtn("取消", false, "#2563EB") { exitSelection() })
         filesBox = LinearLayout(this)
         filesBox.orientation = LinearLayout.VERTICAL
         val flLp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
@@ -263,23 +299,115 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun renderRows(rows: List<Pair<String, (() -> Unit)?>>) {
+    private fun renderList(rows: List<ListRow>) {
         ui.post {
-            filesBox.removeAllViews()
-            for ((text, action) in rows) {
-                val t = TextView(this)
-                t.text = text
-                t.setTextSize(12.5f)
-                t.typeface = android.graphics.Typeface.MONOSPACE
-                t.setPadding(dp(6), dp(9), dp(6), dp(9))
-                if (action != null) {
-                    t.setTextColor(Color.parseColor("#2563EB"))
-                    t.setOnClickListener { action() }
-                } else {
-                    t.setTextColor(Color.parseColor("#334155"))
-                }
-                filesBox.addView(t)
+            currentRows = rows
+            selectionMode = false
+            selectedFids.clear()
+            selectionBar.visibility = View.GONE
+            rebuildRows()
+        }
+    }
+
+    private fun rebuildRows() {
+        filesBox.removeAllViews()
+        for (row in currentRows) {
+            val t = TextView(this)
+            val selectable = row.fid != null
+            val checked = selectable && selectedFids.contains(row.fid)
+            t.text = (if (selectionMode && selectable) (if (checked) "\u2611 " else "\u2610 ") else "") + row.text
+            t.setTextSize(12.5f)
+            t.typeface = android.graphics.Typeface.MONOSPACE
+            t.setPadding(dp(6), dp(9), dp(6), dp(9))
+            if (selectionMode && selectable && checked) {
+                val bg = GradientDrawable()
+                bg.cornerRadius = dp(8).toFloat()
+                bg.setColor(Color.parseColor("#DBEAFE"))
+                t.background = bg
             }
+            if (selectionMode && selectable) {
+                t.setTextColor(Color.parseColor("#1E3A8A"))
+            } else if (row.onTap != null) {
+                t.setTextColor(Color.parseColor("#2563EB"))
+            } else {
+                t.setTextColor(Color.parseColor("#334155"))
+            }
+            if (selectable) {
+                t.setOnLongClickListener {
+                    if (!selectionMode) {
+                        selectionMode = true
+                        selectedFids.clear()
+                        selectedFids.add(row.fid!!)
+                        updateSelectionBar()
+                        rebuildRows()
+                    } else {
+                        toggleSelection(row.fid!!)
+                    }
+                    true
+                }
+                t.setOnClickListener {
+                    if (selectionMode) toggleSelection(row.fid!!)
+                    else row.onTap?.invoke()
+                }
+            } else if (row.onTap != null) {
+                t.setOnClickListener { row.onTap?.invoke() }
+            }
+            filesBox.addView(t)
+        }
+    }
+
+    private fun toggleSelection(fid: String) {
+        if (!selectedFids.add(fid)) selectedFids.remove(fid)
+        if (selectedFids.isEmpty()) exitSelection()
+        else {
+            updateSelectionBar()
+            rebuildRows()
+        }
+    }
+
+    private fun updateSelectionBar() {
+        selectionBar.visibility = View.VISIBLE
+        selectionInfo.text = "已选 " + selectedFids.size + " 项"
+    }
+
+    private fun exitSelection() {
+        selectionMode = false
+        selectedFids.clear()
+        selectionBar.visibility = View.GONE
+        rebuildRows()
+    }
+
+    private fun smallBtn(label: String, filled: Boolean, color: String, onClick: () -> Unit): Button {
+        val b = Button(this)
+        b.text = label
+        b.isAllCaps = false
+        b.textSize = 12f
+        val bg = GradientDrawable()
+        bg.cornerRadius = dp(8).toFloat()
+        if (filled) {
+            bg.setColor(Color.parseColor(color))
+            b.setTextColor(Color.WHITE)
+        } else {
+            bg.setColor(Color.WHITE)
+            bg.setStroke(dp(1), Color.parseColor("#CBD5E1"))
+            b.setTextColor(Color.parseColor("#334155"))
+        }
+        b.background = bg
+        b.stateListAnimator = null
+        b.minHeight = 0
+        b.minimumHeight = 0
+        b.setPadding(dp(8), dp(6), dp(8), dp(6))
+        b.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        b.setOnClickListener { onClick() }
+        return b
+    }
+
+    private fun downloadSelected() {
+        val rows = currentRows.filter { it.fid != null && selectedFids.contains(it.fid) }
+        if (rows.isEmpty()) return
+        when (listSource) {
+            "drive" -> downloadSelectedDrive(rows)
+            "share" -> downloadSelectedShare(rows)
         }
     }
 
@@ -293,23 +421,23 @@ class MainActivity : Activity() {
         pool.execute {
             try {
                 val items = driveList(cookie(), driveFid)
-                val rows = mutableListOf<Pair<String, (() -> Unit)?>>()
-                rows.add(Pair("== 我的网盘" + drivePath + " ==", null))
-                if (items.isEmpty()) rows.add(Pair("(空目录)", null))
+                val rows = mutableListOf<ListRow>()
+                rows.add(ListRow("== 我的网盘" + drivePath + " =="))
+                if (items.isEmpty()) rows.add(ListRow("(空目录)"))
                 for (it in items) {
                     val isDir = it.optBoolean("dir")
                     val name = it.optString("file_name")
                     val fid = it.optString("fid")
                     if (isDir) {
-                        rows.add(Pair("[目录] " + name, { enterDriveDir(fid, name) }))
+                        rows.add(ListRow("[目录] " + name, onTap = { enterDriveDir(fid, name) }))
                     } else {
                         val size = it.optLong("size")
-                        rows.add(Pair(
-                            "\u2193 " + name + "  (" + fmtSize(size) + ")",
-                            { downloadDriveFile(fid, name, size) }))
+                        rows.add(ListRow("\u2193 " + name + "  (" + fmtSize(size) + ")", fid, name, size,
+                            onTap = { downloadDriveFile(fid, name, size) }))
                     }
                 }
-                renderRows(rows)
+                listSource = "drive"
+                renderList(rows)
             } catch (e: Exception) {
                 appendStatus("读取网盘失败: " + e.message)
             } finally {
@@ -516,13 +644,13 @@ class MainActivity : Activity() {
                 val stoken = (r.optJSONObject("data") ?: return@execute).optString("stoken")
                 val title = (r.optJSONObject("data") ?: return@execute).optString("title")
                 val tree = walkShare(pwdId, stoken, startFid, "")
-                ui.post {
-                    renderRows(tree.map { e ->
-                        Pair((if (e.isDir) "[D] " else "    ") + e.path,
-                            if (e.isDir) null else ({ downloadShareFile(e.fid) }))
-                    })
-                }
-                appendStatus("解析完成: " + title + " 共 " + tree.size + " 项，点击单个文件可直接下载")
+                listSource = "share"
+                renderList(tree.map { e ->
+                    if (e.isDir) ListRow("[D] " + e.path)
+                    else ListRow("    " + e.path, e.fid, e.name, 0,
+                        onTap = { downloadShareFile(e.fid) })
+                })
+                appendStatus("解析完成: " + title + " 共 " + tree.size + " 项，点击单个文件下载，长按多选")
             } catch (e: Exception) {
                 appendStatus("解析失败: " + e.message)
             } finally {
@@ -722,6 +850,134 @@ class MainActivity : Activity() {
                 val ok = downloadOne(c, u, rootDoc, entry.name, 0)
                 if (!keepSaved.isChecked && created.isNotEmpty()) deleteFiles(c, created)
                 appendStatus(if (ok) "完成: " + entry.name else "失败: " + entry.name)
+            } catch (e: Exception) {
+                appendStatus("下载失败: " + e.message)
+            } finally {
+                working = false
+            }
+        }
+    }
+
+    private fun downloadSelectedDrive(rows: List<ListRow>) {
+        if (cookie().isEmpty()) {
+            appendStatus("请先登录")
+            return
+        }
+        val dirUri = requireDownloadDir() ?: return
+        if (working) return
+        working = true
+        ui.post { exitSelection() }
+        pool.execute {
+            try {
+                val c = cookie()
+                val rootDoc = DocumentFile.fromTreeUri(this, Uri.parse(dirUri))
+                if (rootDoc == null || !rootDoc.canWrite()) {
+                    appendStatus("下载目录不可用，请重新设置")
+                    return@execute
+                }
+                val urls = downloadUrls(c, rows.map { it.fid!! })
+                var ok = 0
+                var fail = 0
+                for (r in rows) {
+                    val u = urls[r.fid!!]
+                    if (u == null) {
+                        fail++
+                        appendStatus("跳过(无直链): " + r.name)
+                        continue
+                    }
+                    appendStatus("开始: " + r.name)
+                    if (downloadOne(c, u, rootDoc, r.name!!, r.size)) {
+                        ok++
+                        appendStatus("完成: " + r.name)
+                    } else {
+                        fail++
+                        appendStatus("失败: " + r.name)
+                    }
+                }
+                appendStatus("下载完成: 成功 $ok 失败 $fail")
+            } catch (e: Exception) {
+                appendStatus("下载失败: " + e.message)
+            } finally {
+                working = false
+            }
+        }
+    }
+
+    private fun downloadSelectedShare(rows: List<ListRow>) {
+        val shareUrl = urlEdit.text.toString().trim()
+        if (shareUrl.isEmpty()) {
+            appendStatus("请先粘贴分享链接")
+            return
+        }
+        if (cookie().isEmpty()) {
+            appendStatus("请先登录")
+            return
+        }
+        val dirUri = requireDownloadDir() ?: return
+        if (working) return
+        working = true
+        ui.post { exitSelection() }
+        pool.execute {
+            try {
+                val c = cookie()
+                val (pwdId, passcode, startFid) = parseUrl(shareUrl) ?: run {
+                    appendStatus("分享链接格式不正确")
+                    return@execute
+                }
+                val realPwd = if (passcode.isEmpty()) pwdEdit.text.toString().trim() else passcode
+                val r = postJson("https://drive-pc.quark.cn/1/clouddrive/share/sharepage/token",
+                    JSONObject().put("pwd_id", pwdId).put("passcode", realPwd), c,
+                    mapOf("Origin" to "https://pan.quark.cn", "Referer" to "https://pan.quark.cn/s/" + pwdId))
+                if (r == null || r.optInt("status") != 200 || !r.has("data")) {
+                    appendStatus("解析失败: " + (r?.optString("message") ?: "无响应"))
+                    return@execute
+                }
+                val stoken = (r.optJSONObject("data") ?: run {
+                    appendStatus("解析失败")
+                    return@execute
+                }).optString("stoken")
+                val tree = walkShare(pwdId, stoken, startFid, "")
+                val wanted = rows.mapNotNull { row -> tree.firstOrNull { it.fid == row.fid } }
+                if (wanted.isEmpty()) {
+                    appendStatus("分享内容已变化，请重新解析")
+                    return@execute
+                }
+                appendStatus("转存 " + wanted.size + " 个文件...")
+                val before = driveList(c, "0")
+                saveEntries(c, pwdId, stoken, wanted)
+                val (mapping, created) = resolveSaved(c, wanted, before)
+                val items = wanted.mapNotNull { e -> mapping[e.fid]?.let { Pair(it, e) } }
+                if (items.isEmpty()) {
+                    appendStatus("转存失败")
+                    return@execute
+                }
+                val urls = downloadUrls(c, items.map { it.first })
+                val rootDoc = DocumentFile.fromTreeUri(this, Uri.parse(dirUri))
+                if (rootDoc == null || !rootDoc.canWrite()) {
+                    appendStatus("下载目录不可用，请重新设置")
+                    if (!keepSaved.isChecked && created.isNotEmpty()) deleteFiles(c, created)
+                    return@execute
+                }
+                var ok = 0
+                var fail = 0
+                for ((newFid, e) in items) {
+                    val u = urls[newFid]
+                    if (u == null) {
+                        fail++
+                        appendStatus("跳过(无直链): " + e.name)
+                        continue
+                    }
+                    appendStatus("开始: " + e.name)
+                    if (downloadOne(c, u, rootDoc, e.name, 0)) {
+                        ok++
+                        appendStatus("完成: " + e.name)
+                    } else {
+                        fail++
+                        appendStatus("失败: " + e.name)
+                    }
+                }
+                if (!keepSaved.isChecked && created.isNotEmpty()) deleteFiles(c, created)
+                appendStatus("下载完成: 成功 $ok 失败 $fail")
             } catch (e: Exception) {
                 appendStatus("下载失败: " + e.message)
             } finally {
