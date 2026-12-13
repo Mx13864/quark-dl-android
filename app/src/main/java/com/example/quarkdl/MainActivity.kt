@@ -105,10 +105,16 @@ class MainActivity : Activity() {
         "蓝奏", "https://pan.lanzouo.com", "https://pan.lanzouo.com", "ucpro", lanzouUa,
         "cookie_lanzou", "save_fid_lanzou", "save_path_lanzou", "", false
     )
+    private val xlUa = "Mozilla/5.0 (Linux; Android 12; Pixel 5) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
+    private val panXunlei = PanCfg(
+        "迅雷", "https://api-pan.xunlei.com", "https://pan.xunlei.com", "ucpro", xlUa,
+        "cookie_xl", "save_fid_xl", "save_path_xl", "", false
+    )
     private var pan = panQuark
     private lateinit var panQuarkChip: Button
     private lateinit var panUcChip: Button
     private lateinit var panLanzouChip: Button
+    private lateinit var panXlChip: Button
     private var lanzouUrl = ""
     private var lanzouName = ""
     private var lanzouSize = 0L
@@ -171,6 +177,7 @@ class MainActivity : Activity() {
     }
 
     private fun mergeCookie(updates: Map<String, String>) {
+        if (pan === panXunlei || pan === panLanzou) return
         val cur = prefs.getString(pan.cookieKey, "") ?: ""
         if (cur.isEmpty() || updates.isEmpty()) return
         val map = LinkedHashMap<String, String>()
@@ -210,6 +217,7 @@ class MainActivity : Activity() {
         pan = when (prefs.getString("provider", "夸克") ?: "夸克") {
             "UC" -> panUc
             "蓝奏" -> panLanzou
+            "迅雷" -> panXunlei
             else -> panQuark
         }
         savePdirFid = prefs.getString(pan.saveFidKey, "0") ?: "0"
@@ -425,6 +433,13 @@ class MainActivity : Activity() {
         lzLp.leftMargin = dp(8)
         panLanzouChip.layoutParams = lzLp
         panRow.addView(panLanzouChip)
+        panXlChip = Button(this)
+        panXlChip.text = "迅雷"
+        panXlChip.setOnClickListener { switchPan(panXunlei) }
+        val xlLp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        xlLp.leftMargin = dp(8)
+        panXlChip.layoutParams = xlLp
+        panRow.addView(panXlChip)
 
         // 分享链接
         val inputCard = card(col)
@@ -756,6 +771,10 @@ class MainActivity : Activity() {
     // ---------- 网盘浏览 ----------
 
     private fun doDriveList() {
+        if (pan === panXunlei) {
+            appendStatus("迅雷暂不支持网盘浏览，请使用分享下载")
+            return
+        }
         if (pan === panLanzou) {
             appendStatus("蓝奏云免登录下载分享，无需网盘浏览；请直接粘贴分享链接")
             return
@@ -821,6 +840,10 @@ class MainActivity : Activity() {
     // ---------- 转存目录 ----------
 
     private fun startPickSaveDir() {
+        if (pan === panXunlei) {
+            appendStatus("迅雷临时转存目录固定为「XLD转存」")
+            return
+        }
         if (pan === panLanzou) {
             appendStatus("蓝奏云无需设置转存目录")
             return
@@ -860,6 +883,10 @@ class MainActivity : Activity() {
     // ---------- 网盘文件操作 ----------
 
     private fun promptMkdir() {
+        if (pan === panXunlei) {
+            appendStatus("迅雷暂不支持网盘管理")
+            return
+        }
         if (pan === panLanzou) {
             appendStatus("蓝奏云不支持网盘管理")
             return
@@ -1016,6 +1043,10 @@ class MainActivity : Activity() {
         if (working) return
         if (pan === panUc) {
             ucWebLogin()
+            return
+        }
+        if (pan === panXunlei) {
+            xlWebLogin()
             return
         }
         working = true
@@ -1179,6 +1210,12 @@ class MainActivity : Activity() {
             appendStatus("蓝奏云免登录，无需退出")
             return
         }
+        if (pan === panXunlei) {
+            prefs.edit().remove("cookie_xl").apply()
+            setLoginBadge(false)
+            appendStatus("已退出迅雷登录")
+            return
+        }
         val c = cookie()
         pool.execute {
             if (c.isNotEmpty() && pan === panQuark) {
@@ -1194,6 +1231,18 @@ class MainActivity : Activity() {
     }
 
     private fun checkSavedSession() {
+        if (pan === panXunlei) {
+            if (prefs.getString("cookie_xl", "").isNullOrEmpty()) {
+                setLoginBadge(false)
+                return
+            }
+            pool.execute {
+                val ok = xlValid()
+                setLoginBadge(ok)
+                appendStatus(if (ok) "迅雷已登录" else "迅雷未登录或会话失效，请重新登录")
+            }
+            return
+        }
         val c = cookie()
         if (c.isEmpty()) {
             setLoginBadge(false)
@@ -1222,6 +1271,10 @@ class MainActivity : Activity() {
         detectPan(url)
         if (pan === panLanzou) {
             doLanzouParse(url)
+            return
+        }
+        if (pan === panXunlei) {
+            xlParse(url)
             return
         }
         if (working) return
@@ -1856,6 +1909,14 @@ class MainActivity : Activity() {
             downloadLanzou()
             return
         }
+        if (pan === panXunlei) {
+            if (xlEntries.isNotEmpty() && xlShareId.isNotEmpty()) {
+                xlDownloadEntries(xlEntries.filter { !it.isDir })
+            } else {
+                appendStatus("请先点「解析」获取文件列表，再点「下载全部」")
+            }
+            return
+        }
         if (cookie().isEmpty()) {
             appendStatus("请先登录")
             return
@@ -1945,6 +2006,10 @@ class MainActivity : Activity() {
             "drive" -> downloadSelectedDrive(rows)
             "share" -> downloadSelectedShare(rows)
             "lanzou" -> downloadLanzou()
+            "xunlei" -> {
+                val wanted = rows.mapNotNull { r -> xlEntries.firstOrNull { it.fid == r.fid } }
+                xlDownloadEntries(wanted)
+            }
             else -> appendStatus("当前列表不支持下载")
         }
     }
@@ -2124,6 +2189,7 @@ class MainActivity : Activity() {
         styleChip(panQuarkChip, pan === panQuark)
         styleChip(panUcChip, pan === panUc)
         styleChip(panLanzouChip, pan === panLanzou)
+        styleChip(panXlChip, pan === panXunlei)
     }
 
     private fun switchPan(target: PanCfg) {
@@ -2153,6 +2219,7 @@ class MainActivity : Activity() {
             host.endsWith("uc.cn") && pan !== panUc -> switchPan(panUc)
             host.endsWith("quark.cn") && pan !== panQuark -> switchPan(panQuark)
             host.contains("lanzou") && pan !== panLanzou -> switchPan(panLanzou)
+            host.endsWith("xunlei.com") && pan !== panXunlei -> switchPan(panXunlei)
         }
     }
 
@@ -2422,6 +2489,479 @@ class MainActivity : Activity() {
                     }
                 }, rootDoc, res.name, res.size)
                 appendStatus(if (ok) "完成: " + res.name else "失败: " + res.name)
+            } catch (e: Exception) {
+                appendStatus("下载失败: " + e.message)
+            } finally {
+                dlUa = ""
+                dlReferer = ""
+                working = false
+                hideProgress()
+            }
+        }
+    }
+
+    // ---------- 迅雷云盘 ----------
+
+    private data class XlEntry(val fid: String, val name: String, val size: Long, val isDir: Boolean, val path: String, val direct: String?)
+
+    private var xlShareId = ""
+    private var xlPwd = ""
+    private var xlPct = ""
+    private var xlEntries: List<XlEntry> = emptyList()
+
+    private fun xlAuth(): JSONObject? {
+        val raw = prefs.getString("cookie_xl", "") ?: ""
+        if (raw.isEmpty()) return null
+        return try {
+            JSONObject(raw)
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    private fun xlSaveAuth(token: String, clientId: String, deviceId: String, captcha: String) {
+        val o = JSONObject().put("token", token).put("clientId", clientId).put("deviceId", deviceId).put("captcha", captcha)
+        prefs.edit().putString("cookie_xl", o.toString()).apply()
+    }
+
+    private fun xlQuery(auth: JSONObject, extra: Map<String, String> = emptyMap()): String {
+        val sb = StringBuilder()
+        fun add(k: String, v: String) {
+            if (sb.isNotEmpty()) sb.append('&')
+            sb.append(k).append('=').append(enc(v))
+        }
+        for ((k, v) in extra) add(k, v)
+        add("device_id", auth.optString("deviceId"))
+        add("client_id", auth.optString("clientId"))
+        return sb.toString()
+    }
+
+    private fun xlCall(path: String, query: String, method: String = "GET", body: JSONObject? = null, retryCaptcha: Boolean = true): JSONObject? {
+        val auth = xlAuth() ?: return null
+        val url = "https://api-pan.xunlei.com" + path + (if (query.isNotEmpty()) "?" + query else "")
+        val b = Request.Builder().url(url)
+            .header("User-Agent", xlUa)
+            .header("Authorization", "Bearer " + auth.optString("token"))
+            .header("X-Client-Version", "8.31.0.9726")
+            .header("Referer", "https://pan.xunlei.com/")
+            .header("Origin", "https://pan.xunlei.com")
+        val cap = auth.optString("captcha")
+        if (cap.isNotEmpty()) b.header("x-captcha-token", cap)
+        if (method == "POST" && body != null) {
+            b.header("Content-Type", "application/json")
+            b.post(body.toString().toRequestBody("application/json".toMediaType()))
+        } else {
+            b.get()
+        }
+        val code: Int
+        val text: String
+        client.newCall(b.build()).execute().use { r ->
+            code = r.code
+            text = r.body?.string() ?: ""
+        }
+        val js = try {
+            JSONObject(text)
+        } catch (e: Exception) {
+            null
+        }
+        val captchaNeeded = code == 403 && text.contains("captcha", true)
+        if (captchaNeeded && retryCaptcha) {
+            if (xlRefreshCaptcha(auth.optString("clientId"))) {
+                return xlCall(path, query, method, body, false)
+            }
+        }
+        return js
+    }
+
+    private fun xlValid(): Boolean {
+        val auth = xlAuth() ?: return false
+        return try {
+            val r = xlCall("/drive/v1/files", xlQuery(auth, mapOf("parent_id" to "", "limit" to "1", "page_token" to "")))
+            r != null && (r.has("files") || !r.has("error"))
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    private fun xlRefreshCaptcha(clientId: String): Boolean {
+        if (clientId.isEmpty()) return false
+        val latch = java.util.concurrent.CountDownLatch(1)
+        val result = arrayOf("", "")
+        ui.post {
+            try {
+                val web = WebView(this)
+                web.settings.javaScriptEnabled = true
+                web.settings.domStorageEnabled = true
+                web.webViewClient = object : WebViewClient() {
+                    override fun onPageFinished(view: WebView, url: String) {
+                        view.evaluateJavascript(
+                            "(function(){var o={};for(var i=0;i<localStorage.length;i++){var k=localStorage.key(i);o[k]=localStorage.getItem(k);}return JSON.stringify({ls:o,ck:document.cookie});})()"
+                        ) { raw ->
+                            try {
+                                val inner = org.json.JSONTokener(raw).nextValue() as String
+                                val obj = JSONObject(inner)
+                                val ls = obj.optJSONObject("ls") ?: JSONObject()
+                                result[0] = ls.optString("captcha_" + clientId)
+                                result[1] = ls.optString("deviceid")
+                            } catch (_: Exception) {
+                            }
+                            latch.countDown()
+                        }
+                    }
+                }
+                web.loadUrl("https://pan.xunlei.com/")
+            } catch (e: Exception) {
+                latch.countDown()
+            }
+        }
+        latch.await(20, TimeUnit.SECONDS)
+        if (result[0].isNotEmpty()) {
+            val auth = xlAuth() ?: return false
+            auth.put("captcha", result[0])
+            if (result[1].isNotEmpty()) auth.put("deviceId", result[1])
+            prefs.edit().putString("cookie_xl", auth.toString()).apply()
+            return true
+        }
+        return false
+    }
+
+    private fun parseXlWebInfo(raw: String): Array<String>? {
+        try {
+            val inner = org.json.JSONTokener(raw).nextValue() as String
+            val obj = JSONObject(inner)
+            val ls = obj.optJSONObject("ls") ?: JSONObject()
+            val ckStr = obj.optString("ck")
+            val jwtRe = Regex("^[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$")
+            var token = ""
+            for (part in ckStr.split(";")) {
+                val kv = part.trim()
+                if (kv.startsWith("pan_token=")) token = kv.substringAfter("=").trim()
+            }
+            if (token.isEmpty()) {
+                val keys = ls.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val v = ls.optString(k)
+                    if (jwtRe.matches(v)) {
+                        if (k.contains("pan_token") || k.contains("access_token")) {
+                            token = v
+                            break
+                        }
+                        if (token.isEmpty()) token = v
+                    }
+                }
+            }
+            if (token.isEmpty()) return null
+            var clientId = ""
+            try {
+                val payload = token.split(".")[1]
+                val padded = payload + "=".repeat((4 - payload.length % 4) % 4)
+                val json = String(android.util.Base64.decode(padded, android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP))
+                val p = JSONObject(json)
+                val aud = p.opt("aud")
+                clientId = when (aud) {
+                    is String -> aud
+                    is JSONArray -> if (aud.length() > 0) aud.optString(0) else ""
+                    else -> ""
+                }
+            } catch (_: Exception) {
+            }
+            if (clientId.isEmpty()) clientId = "Xqp0kJBXWhwaTpB6"
+            var deviceId = ""
+            for (part in ckStr.split(";")) {
+                val kv = part.trim()
+                if (kv.startsWith("deviceid=")) deviceId = kv.substringAfter("=").trim()
+            }
+            if (deviceId.isEmpty()) deviceId = ls.optString("deviceid")
+            if (deviceId.isEmpty()) deviceId = ls.optString("device_id")
+            val captcha = ls.optString("captcha_" + clientId)
+            return arrayOf(token, clientId, deviceId, captcha)
+        } catch (e: Exception) {
+            return null
+        }
+    }
+
+    private fun xlWebLogin() {
+        val web = WebView(this)
+        web.settings.javaScriptEnabled = true
+        web.settings.domStorageEnabled = true
+        web.settings.loadWithOverviewMode = true
+        web.settings.useWideViewPort = true
+        web.minimumHeight = dp(480)
+        web.webViewClient = WebViewClient()
+        web.loadUrl("https://pan.xunlei.com/")
+        val dlg = AlertDialog.Builder(this)
+            .setTitle("登录迅雷云盘")
+            .setView(web)
+            .setPositiveButton("完成", null)
+            .setNegativeButton("取消", null)
+            .create()
+        dlg.setOnShowListener {
+            dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                web.evaluateJavascript(
+                    "(function(){var o={};for(var i=0;i<localStorage.length;i++){var k=localStorage.key(i);o[k]=localStorage.getItem(k);}return JSON.stringify({ls:o,ck:document.cookie});})()"
+                ) { raw ->
+                    pool.execute {
+                        val info = parseXlWebInfo(raw)
+                        if (info == null) {
+                            appendStatus("未检测到迅雷登录态，请先在页面完成登录")
+                            return@execute
+                        }
+                        xlSaveAuth(info[0], info[1], info[2], info[3])
+                        val ok = xlValid()
+                        setLoginBadge(ok)
+                        appendStatus(if (ok) "迅雷登录成功" else "迅雷登录态校验失败，可重试或检查验证码")
+                        if (ok) ui.post { dlg.dismiss() }
+                    }
+                }
+            }
+        }
+        appendStatus("在页面中登录迅雷账号，完成后点「完成」")
+        dlg.show()
+    }
+
+    private fun xlParseShareId(url: String): String? =
+        Regex("pan\\.xunlei\\.com/s/([0-9a-zA-Z_-]+)").find(url)?.groupValues?.get(1)
+
+    private fun xlWalk(shareId: String, pwd: String, parentId: String, rel: String, pctIn: String?): Pair<List<XlEntry>, String> {
+        var pct = pctIn ?: ""
+        val out = mutableListOf<XlEntry>()
+        var pageToken = ""
+        for (page in 0 until 100) {
+            val auth = xlAuth() ?: return Pair(out, pct)
+            val isRoot = parentId.isEmpty()
+            val extra = mutableMapOf(
+                "share_id" to shareId,
+                "limit" to "100",
+                "page_token" to pageToken
+            )
+            if (isRoot) extra["pass_code"] = pwd
+            else {
+                extra["parent_id"] = parentId
+                extra["pass_code_token"] = pct
+            }
+            val path = if (isRoot) "/drive/v1/share" else "/drive/v1/share/detail"
+            val r = xlCall(path, xlQuery(auth, extra)) ?: return Pair(out, pct)
+            if (isRoot) {
+                val status = r.optString("share_status")
+                if (status == "PASS_CODE_EMPTY" || status == "PASS_CODE_NEED") {
+                    appendStatus("该迅雷分享需要提取码，请填写后重试")
+                    return Pair(out, pct)
+                }
+                if (pct.isEmpty()) pct = r.optString("pass_code_token")
+                if (pwd.isNotEmpty()) {
+                    val err = r.optString("error")
+                    if (err.isNotEmpty()) {
+                        appendStatus("分享解析失败: " + (r.optString("error_description").ifEmpty { err }))
+                        return Pair(out, pct)
+                    }
+                }
+            }
+            val files = r.optJSONArray("files") ?: return Pair(out, pct)
+            for (i in 0 until files.length()) {
+                val f = files.optJSONObject(i) ?: continue
+                val isDir = f.optString("kind").contains("folder")
+                val name = f.optString("name")
+                val p = if (rel.isEmpty()) name else rel + "/" + name
+                val direct = f.optString("web_content_link")
+                    .ifEmpty { f.optJSONObject("link")?.optString("url") ?: "" }
+                    .ifEmpty { null }
+                out.add(XlEntry(f.optString("id"), name, f.optLong("size"), isDir, p, direct))
+                if (isDir) {
+                    out.addAll(xlWalk(shareId, pwd, f.optString("id"), p, pct).first)
+                }
+            }
+            val next = r.optString("page_token")
+            if (next.isEmpty() || next == pageToken) break
+            pageToken = next
+        }
+        return Pair(out, pct)
+    }
+
+    private fun xlEnsureTempFolder(): String? {
+        val auth = xlAuth() ?: return null
+        val r = xlCall("/drive/v1/files", xlQuery(auth, mapOf("parent_id" to "", "limit" to "100", "page_token" to "")))
+        val files = r?.optJSONArray("files") ?: JSONArray()
+        for (i in 0 until files.length()) {
+            val f = files.optJSONObject(i) ?: continue
+            if (f.optString("name") == "XLD转存" && f.optString("kind").contains("folder")) {
+                return f.optString("id")
+            }
+        }
+        val body = JSONObject().put("name", "XLD转存").put("parent_id", "").put("kind", "drive#folder")
+        val c = xlCall("/drive/v1/files", xlQuery(auth), "POST", body) ?: return null
+        val node = c.optJSONObject("file") ?: c
+        return node.optString("id").ifEmpty { null }
+    }
+
+    private fun xlRestore(shareId: String, pwd: String, pct: String, fileFid: String, parentId: String): String? {
+        val auth = xlAuth() ?: return null
+        val body = JSONObject()
+            .put("share_id", shareId)
+            .put("pass_code", pwd)
+            .put("pass_code_token", pct)
+            .put("parent_id", parentId)
+            .put("ancestor_ids", JSONArray())
+            .put("file_ids", JSONArray().put(fileFid))
+            .put("specify_parent_id", true)
+        val r = xlCall("/drive/v1/share/restore", xlQuery(auth), "POST", body) ?: return null
+        val trace = r.optJSONObject("params")?.optString("trace_file_ids") ?: ""
+        if (trace.isNotEmpty()) {
+            try {
+                val m = JSONObject(trace)
+                val mapped = m.optString(fileFid)
+                if (mapped.isNotEmpty()) return mapped
+            } catch (_: Exception) {
+            }
+        }
+        for (key in listOf("recycle_files", "restore_files", "files")) {
+            val arr = r.optJSONArray(key)
+            if (arr != null && arr.length() > 0) {
+                val id = arr.optJSONObject(0)?.optString("id") ?: ""
+                if (id.isNotEmpty()) return id
+            }
+        }
+        return r.optString("file_id").ifEmpty { null }
+    }
+
+    private fun xlFileLink(fid: String): String? {
+        val auth = xlAuth() ?: return null
+        fun pick(r: JSONObject?): String? {
+            if (r == null) return null
+            val direct = r.optString("web_content_link")
+            if (direct.isNotEmpty()) return direct
+            val link = r.optJSONObject("link")?.optString("url") ?: ""
+            return link.ifEmpty { null }
+        }
+        val q1 = xlQuery(auth, mapOf(
+            "_magic" to "2021",
+            "usage" to "PLAY",
+            "thumbnail_size" to "SIZE_LARGE",
+            "with" to "[\"hdr10\",\"subtitle_files\",\"task\",\"public_share_tag\"]"
+        ))
+        val r1 = xlCall("/drive/v1/files/" + enc(fid), q1)
+        pick(r1)?.let { return it }
+        val r2 = xlCall("/drive/v1/files/" + enc(fid), xlQuery(auth))
+        return pick(r2)
+    }
+
+    private fun xlBatchDelete(ids: List<String>) {
+        if (ids.isEmpty()) return
+        val auth = xlAuth() ?: return
+        val body = JSONObject().put("ids", JSONArray(ids)).put("space", "")
+        xlCall("/drive/v1/files:batchDelete", xlQuery(auth), "POST", body)
+    }
+
+    private fun xlParse(url: String) {
+        val shareId = xlParseShareId(url) ?: run {
+            appendStatus("无法从链接解析迅雷分享 ID")
+            return
+        }
+        if (working) return
+        working = true
+        pool.execute {
+            try {
+                if (!xlValid()) {
+                    appendStatus("迅雷未登录，请先登录")
+                    return@execute
+                }
+                val pwd = pwdEdit.text.toString().trim()
+                val (entries, pct) = xlWalk(shareId, pwd, "", "", null)
+                if (entries.isEmpty()) {
+                    appendStatus("分享中没有文件（如需提取码请填写后重试）")
+                    return@execute
+                }
+                xlShareId = shareId
+                xlPwd = pwd
+                xlPct = pct
+                xlEntries = entries
+                listSource = "xunlei"
+                renderList(entries.map { e ->
+                    if (e.isDir) ListRow(e.name, meta = e.path, icon = "\uD83D\uDCC1", isDir = true)
+                    else ListRow(e.name, meta = fmtSize(e.size) + " · " + (if (e.direct != null) "分享直链" else "需转存取链"),
+                        icon = fileIcon(e.name), fid = e.fid, name = e.name, size = e.size,
+                        onTap = { xlDownloadEntries(listOf(e)) })
+                })
+                appendStatus("解析完成: 共 " + entries.count { !it.isDir } + " 个文件，点击单个下载，长按多选")
+            } catch (e: Exception) {
+                appendStatus("解析失败: " + e.message)
+            } finally {
+                working = false
+            }
+        }
+    }
+
+    private fun xlDownloadEntries(entries: List<XlEntry>) {
+        val files = entries.filter { !it.isDir }
+        if (files.isEmpty()) {
+            appendStatus("没有可下载的文件")
+            return
+        }
+        val dirUri = requireDownloadDir() ?: return
+        if (working) return
+        working = true
+        ui.post { exitSelection() }
+        pool.execute {
+            try {
+                if (!xlValid()) {
+                    appendStatus("迅雷未登录，请先登录")
+                    return@execute
+                }
+                val rootDoc = DocumentFile.fromTreeUri(this, Uri.parse(dirUri))
+                if (rootDoc == null || !rootDoc.canWrite()) {
+                    appendStatus("下载目录不可用，请重新设置")
+                    return@execute
+                }
+                dlUa = xlUa
+                dlReferer = "https://pan.xunlei.com/"
+                var tempFolder: String? = null
+                val storedIds = mutableListOf<String>()
+                var ok = 0
+                var fail = 0
+                for (e in files) {
+                    try {
+                        var url = e.direct
+                        if (url == null) {
+                            if (tempFolder == null) tempFolder = xlEnsureTempFolder()
+                            val folder = tempFolder
+                            if (folder == null) {
+                                fail++
+                                appendStatus("创建临时转存目录失败")
+                                continue
+                            }
+                            val stored = xlRestore(xlShareId, xlPwd, xlPct, e.fid, folder)
+                            if (stored == null) {
+                                fail++
+                                appendStatus("转存失败: " + e.path)
+                                continue
+                            }
+                            storedIds.add(stored)
+                            url = xlFileLink(stored)
+                            if (url == null) {
+                                fail++
+                                appendStatus("取直链失败: " + e.path)
+                                continue
+                            }
+                        }
+                        appendStatus("开始: " + e.path)
+                        val current = url
+                        val okOne = downloadOne("", { current }, rootDoc, e.path, e.size)
+                        if (okOne) {
+                            ok++
+                            appendStatus("完成: " + e.path)
+                        } else {
+                            fail++
+                            appendStatus("失败: " + e.path)
+                        }
+                    } catch (ex: Exception) {
+                        fail++
+                        appendStatus("失败: " + e.path + " (" + ex.message + ")")
+                    }
+                }
+                if (!keepSaved.isChecked && storedIds.isNotEmpty()) {
+                    xlBatchDelete(storedIds)
+                }
+                appendStatus("下载完成: 成功 $ok 失败 $fail")
             } catch (e: Exception) {
                 appendStatus("下载失败: " + e.message)
             } finally {
