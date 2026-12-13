@@ -9,16 +9,15 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.text.method.ScrollingMovementMethod
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
-import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.ListView
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.documentfile.provider.DocumentFile
@@ -50,13 +49,13 @@ class MainActivity : Activity() {
     private lateinit var pwdEdit: EditText
     private lateinit var qrImage: ImageView
     private lateinit var statusText: TextView
-    private lateinit var filesList: ListView
+    private lateinit var filesText: TextView
+    private lateinit var scrollRoot: ScrollView
     private lateinit var keepSaved: CheckBox
     private var openQrUrl: String = ""
 
     private var shareTree: MutableList<Pair<String, String>> = mutableListOf() // name to path
     private var driveFiles: MutableList<Array<Any>> = mutableListOf() // [fid, path, size]
-    private var filesAdapter: ArrayAdapter<String>? = null
     private var working = false
 
     private val client = OkHttpClient.Builder()
@@ -78,6 +77,8 @@ class MainActivity : Activity() {
 
     private fun buildUi() {
         val root = ScrollView(this)
+        root.fitsSystemWindows = true
+        scrollRoot = root
         val col = LinearLayout(this)
         col.orientation = LinearLayout.VERTICAL
         col.setPadding(24, 24, 24, 24)
@@ -131,7 +132,9 @@ class MainActivity : Activity() {
 
         qrImage = ImageView(this)
         qrImage.visibility = View.GONE
-        val qrLp = LinearLayout.LayoutParams(420, 420)
+        qrImage.scaleType = ImageView.ScaleType.FIT_CENTER
+        val qrLp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+            (420 * resources.displayMetrics.density).toInt())
         qrLp.gravity = Gravity.CENTER_HORIZONTAL
         qrImage.layoutParams = qrLp
         col.addView(qrImage)
@@ -143,10 +146,12 @@ class MainActivity : Activity() {
         statusText.setPadding(8, 8, 8, 8)
         col.addView(statusText)
 
-        filesList = ListView(this)
-        filesAdapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, mutableListOf<String>())
-        filesList.adapter = filesAdapter
-        col.addView(filesList)
+        filesText = TextView(this)
+        filesText.setTextSize(12f)
+        filesText.typeface = android.graphics.Typeface.MONOSPACE
+        filesText.setPadding(8, 8, 8, 8)
+        filesText.movementMethod = ScrollingMovementMethod.getInstance()
+        col.addView(filesText)
 
         setContentView(root)
     }
@@ -170,10 +175,7 @@ class MainActivity : Activity() {
     private fun appendStatus(msg: String) {
         ui.post {
             statusText.append(msg + "\n")
-            val parent = statusText.parent as? ViewGroup
-            parent?.let { p ->
-                statusText.post { p.scrollTo(0, statusText.bottom) }
-            }
+            scrollRoot.post { scrollRoot.fullScroll(View.FOCUS_DOWN) }
         }
     }
 
@@ -349,11 +351,7 @@ class MainActivity : Activity() {
                 for ((fid, _, _, isDir, path) in tree) {
                     shareTree.add(Pair(if (isDir) "[D] " + path else "    " + path, fid))
                 }
-                ui.post {
-                    val names = shareTree.map { it.first }
-                    filesAdapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, names)
-                    filesList.adapter = filesAdapter
-                }
+                ui.post { filesText.text = shareTree.joinToString("\n") { it.first } }
                 appendStatus("解析完成: " + title + " 共 " + tree.size + " 项")
             } catch (e: Exception) {
                 appendStatus("解析失败: " + e.message)
