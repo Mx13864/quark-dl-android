@@ -252,11 +252,10 @@ class MainActivity : Activity() {
         val c = LinearLayout(this)
         c.orientation = LinearLayout.VERTICAL
         val bg = GradientDrawable()
-        bg.cornerRadius = dp(12).toFloat()
+        bg.cornerRadius = dp(16).toFloat()
         bg.setColor(Color.WHITE)
-        bg.setStroke(dp(1), Color.parseColor("#E5E6EB"))
         c.background = bg
-        c.setPadding(dp(14), dp(12), dp(14), dp(12))
+        c.setPadding(dp(16), dp(14), dp(16), dp(14))
         val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         lp.topMargin = dp(10)
         c.layoutParams = lp
@@ -267,8 +266,8 @@ class MainActivity : Activity() {
     private fun sectionLabel(text: String): TextView {
         val t = TextView(this)
         t.text = text
-        t.setTextSize(12f)
-        t.setTextColor(Color.parseColor("#86909C"))
+        t.setTextSize(13f)
+        t.setTextColor(Color.parseColor("#8A8A8E"))
         t.setTypeface(null, android.graphics.Typeface.BOLD)
         return t
     }
@@ -289,16 +288,16 @@ class MainActivity : Activity() {
         b.isAllCaps = false
         b.textSize = 13f
         val bg = GradientDrawable()
-        bg.cornerRadius = dp(8).toFloat()
+        bg.cornerRadius = dp(14).toFloat()
         if (filled) {
-            bg.setColor(Color.parseColor("#1677FF"))
+            bg.setColor(Color.parseColor("#3482FF"))
             b.setTextColor(Color.WHITE)
         } else {
-            bg.setColor(Color.parseColor("#F2F3F5"))
-            b.setTextColor(Color.parseColor("#1F2329"))
+            bg.setColor(Color.parseColor("#F2F3F7"))
+            b.setTextColor(Color.parseColor("#1B1B1F"))
         }
         b.background = bg
-        b.setPadding(dp(4), dp(8), dp(4), dp(8))
+        b.setPadding(dp(4), dp(10), dp(4), dp(10))
         b.minHeight = 0
         b.minimumHeight = 0
         b.stateListAnimator = null
@@ -315,13 +314,13 @@ class MainActivity : Activity() {
         b.isAllCaps = false
         b.textSize = 12f
         val bg = GradientDrawable()
-        bg.cornerRadius = dp(6).toFloat()
+        bg.cornerRadius = dp(10).toFloat()
         if (filled) {
-            bg.setColor(Color.parseColor("#1677FF"))
+            bg.setColor(Color.parseColor("#3482FF"))
             b.setTextColor(Color.WHITE)
         } else {
-            bg.setColor(Color.parseColor("#F2F3F5"))
-            b.setTextColor(Color.parseColor("#1F2329"))
+            bg.setColor(Color.parseColor("#F2F3F7"))
+            b.setTextColor(Color.parseColor("#1B1B1F"))
         }
         b.background = bg
         b.stateListAnimator = null
@@ -335,8 +334,8 @@ class MainActivity : Activity() {
 
     private fun styleInput(e: EditText) {
         val bg = GradientDrawable()
-        bg.cornerRadius = dp(8).toFloat()
-        bg.setColor(Color.parseColor("#F2F3F5"))
+        bg.cornerRadius = dp(12).toFloat()
+        bg.setColor(Color.parseColor("#F2F3F7"))
         e.background = bg
         e.setPadding(dp(12), dp(10), dp(12), dp(10))
         e.setTextSize(14f)
@@ -348,19 +347,19 @@ class MainActivity : Activity() {
             val bg = GradientDrawable()
             bg.cornerRadius = dp(20).toFloat()
             if (p === panLanzou) {
-                bg.setColor(Color.parseColor("#E8F0FE"))
-                loginBadge.setTextColor(Color.parseColor("#1677FF"))
+                bg.setColor(Color.parseColor("#E8F1FF"))
+                loginBadge.setTextColor(Color.parseColor("#3482FF"))
                 loginBadge.text = "免登录"
                 loginBadge.background = bg
                 return@post
             }
             if (ok) {
-                bg.setColor(Color.parseColor("#E8F7EE"))
-                loginBadge.setTextColor(Color.parseColor("#16A34A"))
+                bg.setColor(Color.parseColor("#E6F7EC"))
+                loginBadge.setTextColor(Color.parseColor("#2FB457"))
                 loginBadge.text = "已登录"
             } else {
-                bg.setColor(Color.parseColor("#F2F3F5"))
-                loginBadge.setTextColor(Color.parseColor("#86909C"))
+                bg.setColor(Color.parseColor("#F2F3F7"))
+                loginBadge.setTextColor(Color.parseColor("#8A8A8E"))
                 loginBadge.text = "未登录"
             }
             loginBadge.background = bg
@@ -380,7 +379,7 @@ class MainActivity : Activity() {
     private fun buildUi() {
         val root = ScrollView(this)
         root.fitsSystemWindows = true
-        root.setBackgroundColor(Color.parseColor("#F7F8FA"))
+        root.setBackgroundColor(Color.parseColor("#F5F5F7"))
         scrollRoot = root
         val col = LinearLayout(this)
         col.orientation = LinearLayout.VERTICAL
@@ -399,8 +398,8 @@ class MainActivity : Activity() {
         logo.setTypeface(null, android.graphics.Typeface.BOLD)
         logo.gravity = android.view.Gravity.CENTER
         val logoBg = GradientDrawable()
-        logoBg.cornerRadius = dp(12).toFloat()
-        logoBg.setColor(Color.parseColor("#1677FF"))
+        logoBg.cornerRadius = dp(14).toFloat()
+        logoBg.setColor(Color.parseColor("#3482FF"))
         logo.background = logoBg
         logo.layoutParams = LinearLayout.LayoutParams(dp(46), dp(46))
         header.addView(logo)
@@ -412,14 +411,14 @@ class MainActivity : Activity() {
         header.addView(titles)
         val title = TextView(this)
         title.text = "夸克网盘"
-        title.setTextSize(20f)
-        title.setTextColor(Color.parseColor("#1F2329"))
+        title.setTextSize(22f)
+        title.setTextColor(Color.parseColor("#1B1B1F"))
         title.setTypeface(null, android.graphics.Typeface.BOLD)
         titles.addView(title)
         val sub = TextView(this)
         sub.text = "分享下载 · 网盘管理"
         sub.setTextSize(11f)
-        sub.setTextColor(Color.parseColor("#86909C"))
+        sub.setTextColor(Color.parseColor("#8A8A8E"))
         titles.addView(sub)
         loginBadge = TextView(this)
         loginBadge.text = "未登录"
@@ -429,8 +428,13 @@ class MainActivity : Activity() {
 
         val panRow = LinearLayout(this)
         panRow.orientation = LinearLayout.HORIZONTAL
+        val panRowBg = GradientDrawable()
+        panRowBg.cornerRadius = dp(18).toFloat()
+        panRowBg.setColor(Color.parseColor("#ECEDF2"))
+        panRow.background = panRowBg
+        panRow.setPadding(dp(3), dp(3), dp(3), dp(3))
         val panLp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-        panLp.topMargin = dp(10)
+        panLp.topMargin = dp(12)
         panRow.layoutParams = panLp
         col.addView(panRow)
         panQuarkChip = Button(this)
@@ -528,7 +532,7 @@ class MainActivity : Activity() {
 
         keepSaved = CheckBox(this)
         keepSaved.text = "下载后保留网盘转存副本"
-        keepSaved.setTextColor(Color.parseColor("#1F2329"))
+        keepSaved.setTextColor(Color.parseColor("#1B1B1F"))
         keepSaved.setTextSize(13f)
         keepSaved.setPadding(0, dp(6), 0, 0)
         actionCard.addView(keepSaved)
@@ -540,7 +544,7 @@ class MainActivity : Activity() {
         val qrBg = GradientDrawable()
         qrBg.cornerRadius = dp(12).toFloat()
         qrBg.setColor(Color.WHITE)
-        qrBg.setStroke(dp(1), Color.parseColor("#E5E6EB"))
+        qrBg.setStroke(dp(1), Color.parseColor("#EDEDF0"))
         qrImage.background = qrBg
         qrImage.setPadding(dp(12), dp(12), dp(12), dp(12))
         val qrLp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(380))
@@ -559,14 +563,14 @@ class MainActivity : Activity() {
         val clearBtn = TextView(this)
         clearBtn.text = "清空"
         clearBtn.setTextSize(12f)
-        clearBtn.setTextColor(Color.parseColor("#1677FF"))
+        clearBtn.setTextColor(Color.parseColor("#3482FF"))
         clearBtn.setPadding(dp(12), 0, 0, 0)
         clearBtn.setOnClickListener { statusText.text = "" }
         statusHeader.addView(clearBtn)
         statusCard.addView(statusHeader)
         statusText = TextView(this)
         statusText.setTextSize(12f)
-        statusText.setTextColor(Color.parseColor("#4E5969"))
+        statusText.setTextColor(Color.parseColor("#5A5A5E"))
         statusText.setPadding(0, dp(4), 0, 0)
         statusCard.addView(statusText)
 
@@ -576,7 +580,7 @@ class MainActivity : Activity() {
 
         progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal)
         progressBar.max = 100
-        progressBar.progressTintList = ColorStateList.valueOf(Color.parseColor("#1677FF"))
+        progressBar.progressTintList = ColorStateList.valueOf(Color.parseColor("#3482FF"))
         progressBar.visibility = View.GONE
         val pbLp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         pbLp.topMargin = dp(6)
@@ -585,7 +589,7 @@ class MainActivity : Activity() {
 
         progressText = TextView(this)
         progressText.setTextSize(12f)
-        progressText.setTextColor(Color.parseColor("#1677FF"))
+        progressText.setTextColor(Color.parseColor("#3482FF"))
         progressText.visibility = View.GONE
         val prLp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         prLp.topMargin = dp(2)
@@ -601,7 +605,7 @@ class MainActivity : Activity() {
         filesCard.addView(pickBar)
         pickInfo = TextView(this)
         pickInfo.setTextSize(12f)
-        pickInfo.setTextColor(Color.parseColor("#4E5969"))
+        pickInfo.setTextColor(Color.parseColor("#5A5A5E"))
         pickBar.addView(pickInfo)
         val pickBtns = LinearLayout(this)
         pickBtns.orientation = LinearLayout.HORIZONTAL
@@ -619,7 +623,7 @@ class MainActivity : Activity() {
         filesCard.addView(selectionBar)
         selectionInfo = TextView(this)
         selectionInfo.setTextSize(12f)
-        selectionInfo.setTextColor(Color.parseColor("#4E5969"))
+        selectionInfo.setTextColor(Color.parseColor("#5A5A5E"))
         selectionBar.addView(selectionInfo)
         val selBtns = LinearLayout(this)
         selBtns.orientation = LinearLayout.HORIZONTAL
@@ -640,7 +644,7 @@ class MainActivity : Activity() {
         val footer = TextView(this)
         footer.text = "接口来自夸克网页端 · 仅供个人学习使用"
         footer.setTextSize(10f)
-        footer.setTextColor(Color.parseColor("#C9CDD4"))
+        footer.setTextColor(Color.parseColor("#B5B5BA"))
         footer.gravity = android.view.Gravity.CENTER
         val footerLp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         footerLp.topMargin = dp(16)
@@ -676,7 +680,7 @@ class MainActivity : Activity() {
             val hint = TextView(this)
             hint.text = "暂无内容：粘贴分享链接后点「解析」，或点「我的网盘」"
             hint.setTextSize(12f)
-            hint.setTextColor(Color.parseColor("#86909C"))
+            hint.setTextColor(Color.parseColor("#8A8A8E"))
             hint.setPadding(dp(4), dp(14), dp(4), dp(14))
             filesBox.addView(hint)
             return
@@ -686,7 +690,7 @@ class MainActivity : Activity() {
                 val cap = TextView(this)
                 cap.text = row.title
                 cap.setTextSize(12f)
-                cap.setTextColor(Color.parseColor("#86909C"))
+                cap.setTextColor(Color.parseColor("#8A8A8E"))
                 cap.setPadding(dp(4), dp(6), dp(4), dp(8))
                 filesBox.addView(cap)
                 continue
@@ -700,14 +704,14 @@ class MainActivity : Activity() {
             if (selectionMode && checked) {
                 val bg = GradientDrawable()
                 bg.cornerRadius = dp(8).toFloat()
-                bg.setColor(Color.parseColor("#E8F3FF"))
+                bg.setColor(Color.parseColor("#E8F1FF"))
                 line.background = bg
             }
             if (selectionMode && row.fid != null) {
                 val cb = TextView(this)
                 cb.text = if (checked) "\u2611" else "\u2610"
                 cb.setTextSize(16f)
-                cb.setTextColor(Color.parseColor("#1677FF"))
+                cb.setTextColor(Color.parseColor("#3482FF"))
                 cb.setPadding(0, 0, dp(8), 0)
                 line.addView(cb)
             }
@@ -721,18 +725,18 @@ class MainActivity : Activity() {
             texts.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             val t1 = TextView(this)
             t1.text = row.title
-            t1.setTextSize(14f)
+            t1.setTextSize(15f)
             t1.isSingleLine = true
             t1.ellipsize = TextUtils.TruncateAt.END
-            t1.setTextColor(Color.parseColor(if (row.onTap != null) "#1677FF" else "#1F2329"))
+            t1.setTextColor(Color.parseColor(if (row.onTap != null) "#3482FF" else "#1B1B1F"))
             texts.addView(t1)
             if (row.meta.isNotEmpty()) {
                 val t2 = TextView(this)
                 t2.text = row.meta
-                t2.setTextSize(11f)
+                t2.setTextSize(12f)
                 t2.isSingleLine = true
                 t2.ellipsize = TextUtils.TruncateAt.END
-                t2.setTextColor(Color.parseColor("#86909C"))
+                t2.setTextColor(Color.parseColor("#8A8A8E"))
                 texts.addView(t2)
             }
             line.addView(texts)
@@ -760,7 +764,7 @@ class MainActivity : Activity() {
             }
             filesBox.addView(line)
             val div = View(this)
-            div.setBackgroundColor(Color.parseColor("#F2F3F5"))
+            div.setBackgroundColor(Color.parseColor("#EDEDF0"))
             filesBox.addView(div, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1))
         }
     }
@@ -2205,21 +2209,22 @@ class MainActivity : Activity() {
 
     private fun styleChip(b: Button, selected: Boolean) {
         val bg = GradientDrawable()
-        bg.cornerRadius = dp(16).toFloat()
+        bg.cornerRadius = dp(15).toFloat()
         if (selected) {
-            bg.setColor(Color.parseColor("#1677FF"))
+            bg.setColor(Color.parseColor("#3482FF"))
             b.setTextColor(Color.WHITE)
         } else {
-            bg.setColor(Color.parseColor("#F2F3F5"))
-            b.setTextColor(Color.parseColor("#4E5969"))
+            bg.setColor(Color.TRANSPARENT)
+            b.setTextColor(Color.parseColor("#5A5A5E"))
         }
         b.background = bg
         b.stateListAnimator = null
         b.minHeight = 0
         b.minimumHeight = 0
-        b.textSize = 12f
+        b.textSize = 13f
         b.isAllCaps = false
-        b.setPadding(dp(14), dp(6), dp(14), dp(6))
+        b.setPadding(dp(12), dp(6), dp(12), dp(6))
+        b.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
     }
 
     private fun updatePanChips() {
@@ -2906,7 +2911,7 @@ class MainActivity : Activity() {
         val pwdMode = CheckBox(this)
         pwdMode.text = "使用账号密码登录"
         pwdMode.setTextSize(13f)
-        pwdMode.setTextColor(Color.parseColor("#4E5969"))
+        pwdMode.setTextColor(Color.parseColor("#5A5A5E"))
         pwdMode.setPadding(0, dp(8), 0, 0)
         col.addView(pwdMode)
         pwdMode.setOnCheckedChangeListener { _, checked ->
